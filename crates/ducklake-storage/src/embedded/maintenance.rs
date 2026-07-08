@@ -7,6 +7,8 @@
 //! surface. Quack reuses the SQL builders but keeps its async transaction,
 //! protocol decoding, and execution loops local.
 
+#![allow(dead_code)]
+
 #[cfg(any(feature = "sqlite", feature = "duckdb", test))]
 use std::fs;
 #[cfg(any(feature = "sqlite", feature = "duckdb", test))]

@@ -240,6 +240,57 @@ async fn refresh_registered_ducklake_catalogs(ctx: &SessionContext) -> Result<()
     Ok(())
 }
 
+#[cfg(any(
+    feature = "sqlite",
+    feature = "duckdb",
+    feature = "postgres",
+    feature = "quack"
+))]
+fn refresh_registered_ducklake_catalog_session_defaults(ctx: &SessionContext) {
+    ensure_ducklake_config_options(ctx);
+    let limit = ctx
+        .state()
+        .config_options()
+        .extensions
+        .get::<DuckLakeConfig>()
+        .map(DuckLakeConfig::default_data_inlining_row_limit)
+        .unwrap_or(crate::config::DUCKLAKE_DEFAULT_DATA_INLINING_ROW_LIMIT);
+    for catalog_name in ctx.catalog_names() {
+        let Some(catalog) = ctx.catalog(&catalog_name) else {
+            continue;
+        };
+
+        #[cfg(feature = "sqlite")]
+        if let Some(ducklake) = catalog.downcast_ref::<DuckLakeCatalog<SqliteCatalog>>() {
+            ducklake.set_session_default_data_inlining_row_limit(limit);
+            continue;
+        }
+
+        #[cfg(feature = "duckdb")]
+        if let Some(ducklake) =
+            catalog.downcast_ref::<DuckLakeCatalog<ducklake_storage::duckdb_file::DuckDbCatalog>>()
+        {
+            ducklake.set_session_default_data_inlining_row_limit(limit);
+            continue;
+        }
+
+        #[cfg(feature = "postgres")]
+        if let Some(ducklake) =
+            catalog.downcast_ref::<DuckLakeCatalog<ducklake_storage::postgres::PostgresCatalog>>()
+        {
+            ducklake.set_session_default_data_inlining_row_limit(limit);
+            continue;
+        }
+
+        #[cfg(feature = "quack")]
+        if let Some(ducklake) =
+            catalog.downcast_ref::<DuckLakeCatalog<ducklake_storage::quack::QuackCatalog>>()
+        {
+            ducklake.set_session_default_data_inlining_row_limit(limit);
+        }
+    }
+}
+
 #[cfg(not(any(
     feature = "sqlite",
     feature = "duckdb",

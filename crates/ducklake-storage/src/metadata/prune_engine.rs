@@ -1,3 +1,8 @@
+#![allow(dead_code)]
+// Metadata pruning has shared sync and async surfaces. Narrow backend builds
+// intentionally compile only the subset they execute.
+
+#[cfg(any(feature = "postgres", feature = "quack"))]
 use async_trait::async_trait;
 
 use crate::Result;
@@ -121,6 +126,7 @@ pub(crate) fn unreferenced_name_mapping_predicate(
     )
 }
 
+#[cfg(any(feature = "postgres", feature = "quack", test))]
 pub(crate) fn inlined_table_names_for_table_ids_sql(table_ref: &str, table_ids: &[i64]) -> String {
     format!(
         "SELECT table_name FROM {table_ref} WHERE table_id IN ({})",
@@ -128,10 +134,12 @@ pub(crate) fn inlined_table_names_for_table_ids_sql(table_ref: &str, table_ids: 
     )
 }
 
+#[cfg(any(feature = "postgres", feature = "quack", test))]
 pub(crate) fn drop_table_if_exists_sql(table_ref: &str) -> String {
     format!("DROP TABLE IF EXISTS {table_ref}")
 }
 
+#[cfg(any(feature = "postgres", feature = "quack", test))]
 pub(crate) fn delete_where_sql(
     table_ref: &str,
     target_ref: Option<&str>,
@@ -255,6 +263,7 @@ pub(crate) fn delete_by_ids_sync(
     executor.delete_where(table, None, &format!("{column} IN ({})", join_i64s(ids)))
 }
 
+#[cfg(any(feature = "postgres", feature = "quack"))]
 #[async_trait]
 pub(crate) trait AsyncMetadataPruneExecutor {
     async fn table_exists(&self, table: &str) -> Result<bool>;
@@ -287,6 +296,7 @@ pub(crate) trait AsyncMetadataPruneExecutor {
     ) -> Result<()>;
 }
 
+#[cfg(any(feature = "postgres", feature = "quack"))]
 macro_rules! impl_async_metadata_prune_executor {
     (
         impl $ty:ty {
@@ -359,6 +369,7 @@ macro_rules! impl_async_metadata_prune_executor {
     };
 }
 
+#[cfg(any(feature = "postgres", feature = "quack"))]
 pub(crate) async fn delete_file_metadata_async(
     executor: &impl AsyncMetadataPruneExecutor,
     data_file_ids: &[i64],
@@ -369,6 +380,7 @@ pub(crate) async fn delete_file_metadata_async(
     Ok(())
 }
 
+#[cfg(any(feature = "postgres", feature = "quack"))]
 pub(crate) async fn delete_table_metadata_async(
     executor: &impl AsyncMetadataPruneExecutor,
     table_ids: &[i64],
@@ -393,6 +405,7 @@ pub(crate) async fn delete_table_metadata_async(
     Ok(())
 }
 
+#[cfg(any(feature = "postgres", feature = "quack"))]
 pub(crate) async fn delete_unreferenced_versioned_metadata_async(
     executor: &impl AsyncMetadataPruneExecutor,
 ) -> Result<()> {
@@ -404,6 +417,7 @@ pub(crate) async fn delete_unreferenced_versioned_metadata_async(
     Ok(())
 }
 
+#[cfg(any(feature = "postgres", feature = "quack"))]
 pub(crate) async fn delete_unreferenced_dependent_metadata_async(
     executor: &impl AsyncMetadataPruneExecutor,
 ) -> Result<()> {
@@ -437,6 +451,7 @@ pub(crate) async fn delete_unreferenced_dependent_metadata_async(
     Ok(())
 }
 
+#[cfg(any(feature = "postgres", feature = "quack"))]
 pub(crate) async fn delete_by_ids_async(
     executor: &impl AsyncMetadataPruneExecutor,
     table: &str,

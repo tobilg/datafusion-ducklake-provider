@@ -2,7 +2,7 @@
 
 Rust crates for reading and writing DuckLake tables through Apache DataFusion.
 
-This repository is organized as three Rust crates:
+This repository is organized as four Rust crates:
 
 - `ducklake-catalog`: pure DuckLake metadata, schema, type, stats, and path
   logic with no async, driver, Arrow, object-store, or DataFusion dependency.
@@ -10,13 +10,16 @@ This repository is organized as three Rust crates:
   SQLite, DuckDB-file, Postgres, and client-only DuckDB Quack transports.
 - `datafusion-ducklake-provider`: DataFusion `TableProvider`, table factory, catalog
   provider, write, delete, update, and maintenance integration.
+- `datafusion-ducklake-cli`: `ducklake-cli`, an interactive and scriptable SQL
+  shell backed by `DuckLakeSessionContext`.
 
 The active release surface is Rust. Python and FFI bindings are optional
 follow-on distribution surfaces, not current compatibility gates.
 
 ## Feature Sets
 
-`datafusion-ducklake-provider` and `ducklake-storage` use the same feature names:
+`ducklake-storage`, `datafusion-ducklake-provider`, and
+`datafusion-ducklake-cli` use the same feature names:
 
 | Feature | Meaning |
 |---|---|
@@ -30,6 +33,26 @@ follow-on distribution surfaces, not current compatibility gates.
 
 Remote-only builds are expected to compile without DuckDB or SQLite native
 driver crates.
+
+## CLI
+
+Install the SQL shell with the default SQLite backend:
+
+```sh
+cargo install datafusion-ducklake-cli
+ducklake-cli --execute "SELECT 1 AS one"
+```
+
+Use SQL `ATTACH` inside the shell or scripts to connect DuckLake catalogs:
+
+```sh
+ducklake-cli --execute "ATTACH 'ducklake:sqlite:metadata.sqlite' AS lake (DATA_PATH 'data/')" \
+             --execute "SELECT * FROM lake.main.numbers"
+```
+
+For S3-compatible data paths, install with `--features object-store-s3` and pass
+`--object-store-url` plus S3 credentials through environment variables or CLI
+flags. See [docs/cli.md](docs/cli.md).
 
 ## Examples
 
@@ -148,13 +171,16 @@ documented as clear unsupported feature errors in `docs/sql-reference.md`.
   plus query example.
 - [docs/user-guide.md](docs/user-guide.md): onboarding, dependency setup, registration patterns,
   backend setup, object stores, reads, writes, maintenance, and examples.
+- [docs/cli.md](docs/cli.md): installing and using `ducklake-cli` for interactive and
+  scriptable DuckLake SQL sessions.
 - [docs/sql-reference.md](docs/sql-reference.md): DuckLake-specific SQL commands, `ducklake_sql`
   compatibility shims, table function forms, DDL/DML, maintenance calls, and
   current unsupported SQL surface.
 - [docs/architecture.md](docs/architecture.md): crate boundaries, read/write/maintenance paths,
   backend responsibilities, object-store handling, virtual columns, and testing
   architecture.
-- [docs/compatibility.md](docs/compatibility.md): pinned dependency and feature compatibility matrix.
+- [docs/compatibility.md](docs/compatibility.md): backend, object-store, SQL, type,
+  test-coverage, and dependency compatibility matrix.
 - [docs/known-limitations.md](docs/known-limitations.md): unsupported or intentionally fail-closed
   current behavior.
 - [docs/testing.md](docs/testing.md): local test tiers, sharded oracle runners, remote service
@@ -168,7 +194,7 @@ documented as clear unsupported feature errors in `docs/sql-reference.md`.
 
 Release notes are tracked in `CHANGELOG.md`. Version tags in the form `vX.Y.Z`
 run the full CI compatibility gate and then publish `ducklake-catalog`,
-`ducklake-storage`, and `datafusion-ducklake-provider` to crates.io in
-dependency order.
+`ducklake-storage`, `datafusion-ducklake-provider`, and
+`datafusion-ducklake-cli` to crates.io in dependency order.
 
 This project is licensed under the MIT license.

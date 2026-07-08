@@ -6,6 +6,8 @@
 //! executor owns statement preparation and row iteration; renderers adapt table
 //! qualification, timestamp/UUID projections, and placeholder style.
 
+#![allow(dead_code)]
+
 use std::borrow::Cow;
 
 use ducklake_catalog::{

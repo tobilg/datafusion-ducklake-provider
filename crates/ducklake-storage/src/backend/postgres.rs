@@ -784,6 +784,24 @@ fn postgres_inlined_value(
     array: &dyn Array,
     row: usize,
 ) -> Result<Box<dyn ToSql + Sync + Send>> {
+    if matches!(
+        field.ducklake_type,
+        ducklake_catalog::DuckLakeType::Struct
+            | ducklake_catalog::DuckLakeType::List
+            | ducklake_catalog::DuckLakeType::Map
+    ) {
+        if array.is_null(row) {
+            return Ok(Box::new(Option::<String>::None));
+        }
+        return crate::inlined_values::inlined_duckdb_literal_value(
+            field,
+            array,
+            row,
+            "PostgreSQL inlined append",
+            crate::inlined_values::InlinedIntervalFormat::MicrosecondsOnly("PostgreSQL"),
+        )
+        .map(|value| Box::new(value) as Box<dyn ToSql + Sync + Send>);
+    }
     crate::inlined_values::encode_inlined_scalar_value(
         field,
         array,

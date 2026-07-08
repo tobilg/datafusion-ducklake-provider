@@ -9,7 +9,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::config::{DUCKLAKE_DEFAULT_MAX_RETRY_COUNT, DuckLakeConfig, parse_size_bytes};
+use crate::config::{
+    DUCKLAKE_DEFAULT_DATA_INLINING_ROW_LIMIT, DUCKLAKE_DEFAULT_MAX_RETRY_COUNT, DuckLakeConfig,
+    parse_size_bytes,
+};
 use crate::materialize_exec::{DuckLakeMaterializeExec, MaterializeReasons, MaterializedFileSpec};
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -110,9 +113,7 @@ const DUCKLAKE_DELETE_FILE_PATH_FIELD_ID: i64 = 2_147_483_546;
 const DUCKLAKE_DELETE_POS_FIELD_ID: i64 = 2_147_483_545;
 const DUCKLAKE_INTERNAL_ROW_ID_FIELD_ID: i64 = 2_147_483_540;
 const DUCKLAKE_INTERNAL_SNAPSHOT_FIELD_ID: i64 = 2_147_483_539;
-// DuckDB's extension can inherit a process-local default, but a DataFusion
-// provider should only inline when DuckLake metadata opts the catalog in.
-const DEFAULT_DATA_INLINING_ROW_LIMIT: usize = 0;
+const DEFAULT_DATA_INLINING_ROW_LIMIT: usize = DUCKLAKE_DEFAULT_DATA_INLINING_ROW_LIMIT;
 const DEFAULT_APPEND_TARGET_FILE_SIZE_BYTES: usize = 512 * 1024 * 1024;
 const STAGED_PARQUET_UPLOAD_CHUNK_BYTES: usize = 8 * 1024 * 1024;
 const DEFAULT_DELETE_OLDER_THAN_INTERVAL: &str = "2 days";
@@ -1788,7 +1789,12 @@ where
                 ducklake_file_statistics(&full_schema, &plan.schema, &file, &stats_by_file_col)?;
             let file_statistics = Arc::new(statistics.clone());
             let file_size_bytes = catalog_size_to_u64(file.data.file_size_bytes, "data file")?;
-            let partitioned_file = PartitionedFile::new(resolved_path.object_path, file_size_bytes)
+            let partitioned_file_path = if resolved_path.is_local {
+                datafusion_local_object_store_path(&resolved_path.object_path)?
+            } else {
+                resolved_path.object_path
+            };
+            let partitioned_file = PartitionedFile::new(partitioned_file_path, file_size_bytes)
                 .with_statistics(file_statistics);
             clean_groups
                 .entry(object_store_url)
@@ -1967,6 +1973,18 @@ fn build_clean_parquet_exec(
 
     builder = builder.with_limit(limit);
     Ok(DataSourceExec::from_data_source(builder.build()))
+}
+
+fn datafusion_local_object_store_path(path: &str) -> Result<String> {
+    let path = Path::new(path);
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(DataFusionError::IoError)?
+            .join(path)
+    };
+    Ok(absolute.to_string_lossy().into_owned())
 }
 
 fn ducklake_merge_file_group_statistics(
@@ -2410,7 +2428,7 @@ where
             .ok_or_else(|| {
                 DataFusionError::Plan(format!("snapshot {} not found", plan.snapshot.0))
             })?;
-        let data_inlining_row_limit = scoped_data_inlining_row_limit(&metadata, &plan)?;
+        let data_inlining_row_limit = scoped_data_inlining_row_limit(&metadata, &plan, options)?;
         let logical_schema = arrow_schema_of(&plan.schema)?;
         let inlined_write_sort = append_write_sort(
             context,
@@ -2432,7 +2450,7 @@ where
         let mut inline_batches = Vec::new();
         let mut inline_rows = 0_usize;
         let mut inline_candidate = self.backend.supports_inlined_appends()
-            && partition_values.is_none()
+            && append_inlining_supported_by_provider(&plan.schema)
             && data_inlining_row_limit > 0;
 
         while let Some(batch) = data.next().await.transpose()? {
@@ -2468,69 +2486,36 @@ where
                 }
 
                 for inline_batch in inline_batches.drain(..) {
-                    write_batch_to_pending_file(
+                    write_append_batch_to_pending_files(
                         &mut pending_files,
                         &mut file_by_partition_key,
                         &plan,
                         &metadata,
                         &self.schema,
                         snapshot.next_file_id,
-                        None,
+                        partition_values.as_ref(),
                         target_file_size_bytes,
                         None,
                         Some(conflict_plan),
-                        Vec::new(),
                         inline_batch,
-                        None,
                     )?;
                 }
                 inline_candidate = false;
             }
 
-            if let Some(partition_values) = &partition_values {
-                let mut masks_by_key: HashMap<Vec<Option<String>>, Vec<bool>> = HashMap::new();
-                for row in 0..batch.num_rows() {
-                    let key = partition_values.values_for_row(&batch, row)?;
-                    masks_by_key
-                        .entry(key)
-                        .or_insert_with(|| vec![false; batch.num_rows()])[row] = true;
-                }
-                for (key, mask) in masks_by_key {
-                    let mask = BooleanArray::from(mask);
-                    let filtered =
-                        filter_record_batch(&batch, &mask).map_err(DataFusionError::from)?;
-                    write_partitioned_batch_to_pending_file(
-                        &mut pending_files,
-                        &mut file_by_partition_key,
-                        &plan,
-                        &metadata,
-                        &self.schema,
-                        snapshot.next_file_id,
-                        Some(partition_values),
-                        target_file_size_bytes,
-                        None,
-                        Some(conflict_plan),
-                        key,
-                        filtered,
-                    )?;
-                }
-            } else {
-                write_batch_to_pending_file(
-                    &mut pending_files,
-                    &mut file_by_partition_key,
-                    &plan,
-                    &metadata,
-                    &self.schema,
-                    snapshot.next_file_id,
-                    None,
-                    target_file_size_bytes,
-                    None,
-                    Some(conflict_plan),
-                    Vec::new(),
-                    batch,
-                    None,
-                )?;
-            }
+            write_append_batch_to_pending_files(
+                &mut pending_files,
+                &mut file_by_partition_key,
+                &plan,
+                &metadata,
+                &self.schema,
+                snapshot.next_file_id,
+                partition_values.as_ref(),
+                target_file_size_bytes,
+                None,
+                Some(conflict_plan),
+                batch,
+            )?;
         }
 
         if row_count == 0 {
@@ -2629,6 +2614,66 @@ fn sorted_inlined_append_batches(
         concat_batches(schema, batches.iter()).map_err(DataFusionError::from)?
     };
     write_sort.sort_batch(&batch).map(|batch| vec![batch])
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_append_batch_to_pending_files(
+    pending_files: &mut Vec<PendingAppendFile>,
+    file_by_partition_key: &mut HashMap<Vec<Option<String>>, usize>,
+    plan: &TableScanPlan,
+    metadata: &ducklake_catalog::CatalogMetadata,
+    schema: &SchemaRef,
+    next_file_id: i64,
+    partition_values: Option<&AppendPartitionCollector>,
+    target_file_size_bytes: Option<usize>,
+    write_sort: Option<&DuckLakeWriteSort>,
+    conflict_plan: Option<ConflictPlan>,
+    batch: RecordBatch,
+) -> Result<()> {
+    if let Some(partition_values) = partition_values {
+        let mut masks_by_key: HashMap<Vec<Option<String>>, Vec<bool>> = HashMap::new();
+        for row in 0..batch.num_rows() {
+            let key = partition_values.values_for_row(&batch, row)?;
+            masks_by_key
+                .entry(key)
+                .or_insert_with(|| vec![false; batch.num_rows()])[row] = true;
+        }
+        for (key, mask) in masks_by_key {
+            let mask = BooleanArray::from(mask);
+            let filtered = filter_record_batch(&batch, &mask).map_err(DataFusionError::from)?;
+            write_partitioned_batch_to_pending_file(
+                pending_files,
+                file_by_partition_key,
+                plan,
+                metadata,
+                schema,
+                next_file_id,
+                Some(partition_values),
+                target_file_size_bytes,
+                write_sort,
+                conflict_plan,
+                key,
+                filtered,
+            )?;
+        }
+        return Ok(());
+    }
+
+    write_batch_to_pending_file(
+        pending_files,
+        file_by_partition_key,
+        plan,
+        metadata,
+        schema,
+        next_file_id,
+        None,
+        target_file_size_bytes,
+        write_sort,
+        conflict_plan,
+        Vec::new(),
+        batch,
+        None,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3212,6 +3257,15 @@ pub(crate) struct StagedCreateTableAppendFile {
     pub(crate) temp_path: TempPath,
 }
 
+pub(crate) enum StagedCreateTableData {
+    Empty,
+    Inlined {
+        batches: Vec<RecordBatch>,
+        rows_inserted: i64,
+    },
+    Files(Vec<StagedCreateTableAppendFile>),
+}
+
 struct StagedAppendFile {
     table_id: TableId,
     data_file_id: DataFileId,
@@ -3275,7 +3329,7 @@ impl StagedAppendFile {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn stage_create_table_append_files(
+pub(crate) fn stage_create_table_data(
     metadata: &CatalogMetadata,
     schema_entry: SchemaEntry,
     latest_snapshot: &Snapshot,
@@ -3284,18 +3338,16 @@ pub(crate) fn stage_create_table_append_files(
     columns: &[CreateTableColumn],
     input_schema: &SchemaRef,
     batches: &[RecordBatch],
-) -> Result<Vec<StagedCreateTableAppendFile>> {
-    if metadata.data_path.is_empty() {
-        return Err(DataFusionError::NotImplemented(
-            "DuckLake CREATE TABLE AS requires DuckLake data_path".into(),
-        ));
-    }
+    supports_inlined_appends: bool,
+    session_default_data_inlining_row_limit: usize,
+) -> Result<StagedCreateTableData> {
     if batches.is_empty() {
-        return Ok(Vec::new());
+        return Ok(StagedCreateTableData::Empty);
     }
 
     let table_schema = create_table_schema_from_columns(table_id, latest_snapshot, columns)?;
-    ensure_parquet_data_write_supported_schema(&table_schema, "CREATE TABLE AS")?;
+    let schema_id = schema_entry.schema_id;
+    let can_inline_schema = append_inlining_supported_by_provider(&table_schema);
     let write_schema = arrow_schema_of(&table_schema)?;
     if input_schema.fields().len() != write_schema.fields().len() {
         return Err(DataFusionError::Plan(format!(
@@ -3321,35 +3373,8 @@ pub(crate) fn stage_create_table_append_files(
         }
     }
 
-    let table = TableEntry {
-        table_id,
-        table_uuid: String::new(),
-        validity: Validity {
-            begin: SnapshotId(latest_snapshot.snapshot_id.0 + 1),
-            end: None,
-        },
-        schema_id: schema_entry.schema_id,
-        table_name: table_name.to_string(),
-        path: Some(format!("{table_name}/")),
-        path_is_relative: true,
-    };
-    let plan = TableScanPlan {
-        schema_entry,
-        table,
-        schema: table_schema,
-        snapshot: latest_snapshot.snapshot_id,
-        data_path: metadata.data_path.clone(),
-        files: Vec::new(),
-        stats: Vec::new(),
-        variant_stats: Vec::new(),
-        table_column_stats: Vec::new(),
-        partition_values: Vec::new(),
-        inlined: Vec::new(),
-    };
-    let target_file_size_bytes = Some(append_target_file_size_bytes(metadata, &plan)?);
-    let mut pending_files = Vec::new();
-    let mut file_by_partition_key = HashMap::new();
-
+    let mut write_batches = Vec::new();
+    let mut rows_inserted = 0_i64;
     for batch in batches {
         if batch.num_rows() == 0 {
             continue;
@@ -3367,7 +3392,79 @@ pub(crate) fn stage_create_table_append_files(
             })
             .collect::<Result<Vec<_>>>()?;
         let write_batch = RecordBatch::try_new(Arc::clone(&write_schema), columns)?;
-        ensure_not_null_constraints_for_batch(&plan, &write_batch, "CREATE TABLE AS")?;
+        rows_inserted = rows_inserted
+            .checked_add(i64::try_from(write_batch.num_rows()).map_err(|_| {
+                DataFusionError::Execution("CREATE TABLE AS row count overflow".into())
+            })?)
+            .ok_or_else(|| {
+                DataFusionError::Execution("CREATE TABLE AS row count overflow".into())
+            })?;
+        write_batches.push(write_batch);
+    }
+
+    if rows_inserted == 0 {
+        return Ok(StagedCreateTableData::Empty);
+    }
+
+    if metadata.data_path.is_empty() {
+        return Err(DataFusionError::NotImplemented(
+            "DuckLake CREATE TABLE AS requires DuckLake data_path".into(),
+        ));
+    }
+
+    let table = TableEntry {
+        table_id,
+        table_uuid: String::new(),
+        validity: Validity {
+            begin: SnapshotId(latest_snapshot.snapshot_id.0 + 1),
+            end: None,
+        },
+        schema_id: schema_entry.schema_id,
+        table_name: table_name.to_string(),
+        path: Some(format!("{table_name}/")),
+        path_is_relative: true,
+    };
+    let plan = TableScanPlan {
+        schema_entry,
+        table,
+        schema: table_schema.clone(),
+        snapshot: latest_snapshot.snapshot_id,
+        data_path: metadata.data_path.clone(),
+        files: Vec::new(),
+        stats: Vec::new(),
+        variant_stats: Vec::new(),
+        table_column_stats: Vec::new(),
+        partition_values: Vec::new(),
+        inlined: Vec::new(),
+    };
+    for batch in &write_batches {
+        ensure_not_null_constraints_for_batch(&plan, batch, "CREATE TABLE AS")?;
+    }
+
+    let data_inlining_row_limit = ctas_data_inlining_row_limit(
+        metadata,
+        schema_id.0,
+        session_default_data_inlining_row_limit,
+    )?;
+    if supports_inlined_appends
+        && data_inlining_row_limit > 0
+        && can_inline_schema
+        && usize::try_from(rows_inserted)
+            .ok()
+            .is_some_and(|rows| rows <= data_inlining_row_limit)
+    {
+        return Ok(StagedCreateTableData::Inlined {
+            batches: write_batches,
+            rows_inserted,
+        });
+    }
+
+    ensure_parquet_data_write_supported_schema(&table_schema, "CREATE TABLE AS")?;
+    let target_file_size_bytes = Some(append_target_file_size_bytes(metadata, &plan)?);
+    let mut pending_files = Vec::new();
+    let mut file_by_partition_key = HashMap::new();
+
+    for write_batch in write_batches {
         write_batch_to_pending_file(
             &mut pending_files,
             &mut file_by_partition_key,
@@ -3396,7 +3493,8 @@ pub(crate) fn stage_create_table_append_files(
                 temp_path: staged.temp_path,
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()
+        .map(StagedCreateTableData::Files)
 }
 
 fn create_table_schema_from_columns(
@@ -3878,6 +3976,7 @@ fn ducklake_session_target_file_size_bytes(options: &ConfigOptions) -> Result<Op
 fn scoped_data_inlining_row_limit(
     metadata: &ducklake_catalog::CatalogMetadata,
     plan: &TableScanPlan,
+    options: &ConfigOptions,
 ) -> Result<usize> {
     scoped_metadata_value(
         metadata,
@@ -3887,7 +3986,86 @@ fn scoped_data_inlining_row_limit(
     )
     .map(parse_data_inlining_row_limit)
     .transpose()
-    .map(|value| value.unwrap_or(DEFAULT_DATA_INLINING_ROW_LIMIT))
+    .map(|value| value.unwrap_or_else(|| ducklake_session_default_data_inlining_row_limit(options)))
+}
+
+fn ctas_data_inlining_row_limit(
+    metadata: &ducklake_catalog::CatalogMetadata,
+    schema_id: i64,
+    session_default: usize,
+) -> Result<usize> {
+    scoped_schema_metadata_value(metadata, "data_inlining_row_limit", schema_id)
+        .map(parse_data_inlining_row_limit)
+        .transpose()
+        .map(|value| value.unwrap_or(session_default))
+}
+
+fn ducklake_session_default_data_inlining_row_limit(options: &ConfigOptions) -> usize {
+    options
+        .extensions
+        .get::<DuckLakeConfig>()
+        .map(DuckLakeConfig::default_data_inlining_row_limit)
+        .unwrap_or(DEFAULT_DATA_INLINING_ROW_LIMIT)
+}
+
+fn append_inlining_supported_by_provider(schema: &TableSchema) -> bool {
+    schema
+        .columns
+        .iter()
+        .all(append_inlining_supported_field_by_provider)
+}
+
+fn append_inlining_supported_field_by_provider(field: &SchemaField) -> bool {
+    match &field.ducklake_type {
+        DuckLakeType::Struct => field
+            .children
+            .iter()
+            .all(append_inlining_supported_field_by_provider),
+        DuckLakeType::List => {
+            field.children.len() == 1
+                && field
+                    .children
+                    .iter()
+                    .all(append_inlining_supported_field_by_provider)
+        }
+        DuckLakeType::Map => {
+            field.children.len() == 2
+                && field
+                    .children
+                    .iter()
+                    .all(append_inlining_supported_field_by_provider)
+        }
+        DuckLakeType::Variant | DuckLakeType::Geometry | DuckLakeType::Unknown => false,
+        DuckLakeType::Boolean
+        | DuckLakeType::Int8
+        | DuckLakeType::Int16
+        | DuckLakeType::Int32
+        | DuckLakeType::Int64
+        | DuckLakeType::UInt8
+        | DuckLakeType::UInt16
+        | DuckLakeType::UInt32
+        | DuckLakeType::UInt64
+        | DuckLakeType::Int128
+        | DuckLakeType::UInt128
+        | DuckLakeType::Float32
+        | DuckLakeType::Float64
+        | DuckLakeType::Decimal { .. }
+        | DuckLakeType::Date
+        | DuckLakeType::Time
+        | DuckLakeType::TimeNs
+        | DuckLakeType::Timestamp
+        | DuckLakeType::TimestampS
+        | DuckLakeType::TimestampMs
+        | DuckLakeType::TimestampUs
+        | DuckLakeType::TimestampNs
+        | DuckLakeType::TimestampTz
+        | DuckLakeType::TimeTz
+        | DuckLakeType::Interval
+        | DuckLakeType::Blob
+        | DuckLakeType::Varchar
+        | DuckLakeType::Json
+        | DuckLakeType::Uuid => true,
+    }
 }
 
 fn scoped_sort_on_insert(
@@ -4379,6 +4557,28 @@ fn scoped_metadata_value<'a>(
         .map(|entry| entry.value.as_str())
 }
 
+fn scoped_schema_metadata_value<'a>(
+    metadata: &'a ducklake_catalog::CatalogMetadata,
+    key: &str,
+    schema_id: i64,
+) -> Option<&'a str> {
+    metadata
+        .raw
+        .iter()
+        .find(|entry| {
+            entry.key == key
+                && entry.scope.as_deref() == Some("schema")
+                && entry.scope_id == Some(schema_id)
+        })
+        .or_else(|| {
+            metadata
+                .raw
+                .iter()
+                .find(|entry| entry.key == key && entry.scope.is_none())
+        })
+        .map(|entry| entry.value.as_str())
+}
+
 async fn cleanup_written_paths_from_task(
     context: &Arc<TaskContext>,
     paths: &[ducklake_storage::ResolvedObjectStorePath],
@@ -4467,7 +4667,8 @@ where
     let mut inlined_file_deletions = Vec::new();
     let mut inlined_data_deletions = Vec::new();
     let mut written_paths = Vec::new();
-    let data_inlining_row_limit = scoped_data_inlining_row_limit(&metadata, &plan)?;
+    let data_inlining_row_limit =
+        scoped_data_inlining_row_limit(&metadata, &plan, state.config_options())?;
     let partition_values_by_file = partition_values_by_file(&plan.partition_values);
     let no_partition_values = Vec::new();
     for file in prune_files_for_filters(&plan, filters) {
@@ -4982,7 +5183,8 @@ where
         .ok_or_else(|| DataFusionError::Execution("update file id overflow".into()))?;
     let mut delete_files = Vec::with_capacity(delete_positions_by_file.len());
     let mut inlined_file_deletions = Vec::new();
-    let data_inlining_row_limit = scoped_data_inlining_row_limit(&metadata, &plan)?;
+    let data_inlining_row_limit =
+        scoped_data_inlining_row_limit(&metadata, &plan, state.config_options())?;
     for (file, existing_deleted, positions) in delete_positions_by_file {
         let rows_deleted = i64::try_from(positions.len())
             .map_err(|_| DataFusionError::Execution("update delete row count overflow".into()))?;

@@ -103,14 +103,17 @@ Supported settings:
 
 | Setting | Default | Meaning |
 |---|---:|---|
-| `ducklake.target_file_size` | unset | Target file size for append and compaction planning. |
+| `ducklake.target_file_size` | unset | Session override for append and compaction target file size. When unset, scoped DuckLake metadata `target_file_size` is used; if that is also unset, the provider falls back to 512 MiB. |
 | `ducklake.max_retry_count` | `10` | Maximum retry count for retryable DuckLake write conflicts. |
+| `ducklake.default_data_inlining_row_limit` | `10` | Session fallback for append-time data inlining when no scoped DuckLake `data_inlining_row_limit` metadata option exists. This is the DataFusion spelling of DuckDB's `ducklake_default_data_inlining_row_limit`. |
+| `ducklake.contain_paths` | `false` | Reject resolved read/write/maintenance paths that escape the catalog `data_path`. The default trusts the catalog, matching the reference DuckLake behavior. |
 
 DataFusion dotted spelling:
 
 ```sql
 SET ducklake.target_file_size = '128MB';
 SET ducklake.max_retry_count = 20;
+SET ducklake.default_data_inlining_row_limit = 0;
 ```
 
 DuckDB-compatible aliases through `ducklake_sql`:
@@ -118,12 +121,67 @@ DuckDB-compatible aliases through `ducklake_sql`:
 ```sql
 SET ducklake_target_file_size = '128MB';
 SET ducklake_max_retry_count = 20;
+SET ducklake_default_data_inlining_row_limit = 0;
 RESET ducklake_target_file_size;
 RESET ducklake_max_retry_count;
+RESET ducklake_default_data_inlining_row_limit;
 ```
 
 Size values accept plain byte counts and common binary/decimal suffixes accepted
 by the parser.
+
+## Default Settings And Behavior
+
+DuckLake settings can come from the DataFusion session, attach options, and
+persisted DuckLake metadata. The effective order is:
+
+1. Session settings, for settings that have a `ducklake.*` DataFusion option.
+2. Scoped DuckLake metadata options, resolved table scope first, then schema
+   scope, then global scope.
+3. Provider defaults listed below.
+
+Attach-time `META_*`, `DATA_INLINING_ROW_LIMIT`, and
+`WRITE_DELETION_VECTORS` values are connection-local defaults. They fill missing
+global metadata options for this connection; they do not override persisted
+catalog metadata. `DATA_PATH` is different: an attach-time value must match the
+persisted catalog `data_path` unless `OVERRIDE_DATA_PATH true` is supplied.
+
+### Attach Defaults
+
+| Setting or behavior | Default |
+|---|---|
+| Unqualified URI, `ducklake:<path>` | DuckDB-file backend. |
+| `DATA_PATH` when creating a DuckDB-file catalog | `<metadata-file>.files/`. |
+| `DATA_PATH` when creating SQLite, Postgres, or Quack catalogs | Required. |
+| Existing catalog `DATA_PATH` | Persisted catalog value is used. Attach-time override requires `OVERRIDE_DATA_PATH true`. |
+| `CREATE_IF_NOT_EXISTS` | `true` unless `READ_ONLY` is specified. |
+| `READ_ONLY` | `false`; any snapshot-pinned attach is registered read-only. |
+| `OVERRIDE_DATA_PATH` | `false`. |
+| `AUTOMATIC_MIGRATION` | `false`; version mismatches fail unless explicitly requested, and automatic migration is not implemented yet. |
+| `ENCRYPTED` on new catalogs | `false` unless `ENCRYPTED true` is supplied. Encrypted data-file reads/writes are not currently supported. |
+| SQLite `BUSY_TIMEOUT` | 5000 ms. |
+| Quack port | 9494 when the URI omits a port. |
+| Quack SSL | Auto: disabled for `localhost`, `127.0.0.1`, and `::1`; enabled for other hosts. Explicit `SSL` overrides this. |
+| Quack commit mode | `auto`, or `DATAFUSION_DUCKLAKE_QUACK_COMMIT_MODE` when set, or attach option `QUACK_COMMIT_MODE` when supplied. |
+| Object-store credentials | Standard `object_store` provider chain unless explicit runtime/CLI object-store options are registered. |
+
+### Write And Maintenance Defaults
+
+| Behavior | Default |
+|---|---|
+| Append storage | Eligible small append operations are inlined by default; appends that exceed the inlining threshold are written as Parquet files. |
+| Inlined append threshold | Scoped metadata `data_inlining_row_limit`, then session `ducklake.default_data_inlining_row_limit`, then `10`, matching the DuckDB DuckLake extension default. Set either value to `0` to disable inlined appends at that scope and force append writes to Parquet files. |
+| Target output file size | Session `ducklake.target_file_size`, then scoped metadata `target_file_size`, then 512 MiB. |
+| Partitioned file layout | `hive_file_pattern = true`, so partitioned writes use Hive-style directories unless metadata disables it. |
+| Sort on insert | `sort_on_insert = true`, but it only has an effect when the table has active `SET SORTED BY` metadata. |
+| Delete-file format | Positional Parquet delete files. `write_deletion_vectors = true` opts into Puffin deletion vectors where supported. |
+| Rewrite-data-files threshold | `0.95` deleted-row coverage unless an explicit function argument or scoped `rewrite_delete_threshold` is supplied. |
+| Cleanup-old-files age | Global metadata `delete_older_than`, falling back to `2 days`. Empty metadata value means no implicit age cutoff. |
+| Expire-snapshots age | No implicit cutoff unless global metadata `expire_older_than` is set. |
+| Auto-compaction participation | `auto_compact = true`; scoped `false` excludes the table/schema from automatic flush/merge/rewrite/orphan cleanup paths that honor this option. |
+| Parquet writer properties | The provider currently uses the parquet crate defaults for compression, version, compression level, and row-group sizing. The corresponding DuckLake metadata options are validated and persisted for compatibility, but are not yet applied to provider-written Parquet files. |
+| Commit retry count | `ducklake.max_retry_count = 10`. |
+| Commit metadata | Built-in DataFusion commit messages are used unless a supported API supplies explicit metadata. `ducklake_set_commit_message` stores pending session metadata for supported paths only. |
 
 ## Reads
 
@@ -713,24 +771,46 @@ Parameters:
 
 DuckDB-supported option names:
 
-| Option | Value type | Description |
-|---|---|---|
-| `data_inlining_row_limit` | unsigned integer | Maximum rows to inline in one insert. |
-| `parquet_compression` | string | Parquet codec: `uncompressed`, `snappy`, `gzip`, `zstd`, `brotli`, `lz4`, or `lz4_raw`. |
-| `parquet_version` | unsigned integer | Parquet version `1` or `2`. |
-| `parquet_compression_level` | unsigned integer | Parquet codec compression level. |
-| `parquet_row_group_size` | unsigned integer | Parquet rows per row group. Must be greater than zero. |
-| `parquet_row_group_size_bytes` | size string or integer | Target bytes per Parquet row group. Must be greater than zero. |
-| `target_file_size` | size string or integer | Target output file size for insertion and compaction. |
-| `require_commit_message` | boolean | Require explicit commit metadata before committing a snapshot. |
-| `rewrite_delete_threshold` | double in `[0, 1]` | Default threshold used by data-file rewrite compaction. |
-| `hive_file_pattern` | boolean | Write partitioned data in Hive-style folder layout. |
-| `delete_older_than` | interval string | Default age cutoff for file cleanup functions. |
-| `expire_older_than` | interval string | Default age cutoff for snapshot expiration. |
-| `auto_compact` | boolean | Enable automatic participation in flush/merge/rewrite/orphan cleanup. |
-| `per_thread_output` | boolean | Write separate output files per thread during parallel insertion. |
-| `write_deletion_vectors` | boolean | Experimental Iceberg V3 deletion-vector output. |
-| `sort_on_insert` | boolean | Sort inserted rows according to active `SET SORTED BY` metadata. |
+| Option | Value type | Default or effective behavior | Description |
+|---|---|---|---|
+| `data_inlining_row_limit` | unsigned integer | session `ducklake.default_data_inlining_row_limit`, then `10` | Maximum total rows for one append operation to be stored as inlined metadata. A zero value disables inlined appends and writes inserts directly to Parquet files. |
+| `parquet_compression` | string | parquet crate default | Parquet codec: `uncompressed`, `snappy`, `gzip`, `zstd`, `brotli`, `lz4`, or `lz4_raw`. Validated and persisted; not yet applied to provider-written files. |
+| `parquet_version` | unsigned integer | parquet crate default | Parquet version `1` or `2`. Validated and persisted; not yet applied to provider-written files. |
+| `parquet_compression_level` | unsigned integer | parquet crate default | Parquet codec compression level. Validated and persisted; not yet applied to provider-written files. |
+| `parquet_row_group_size` | unsigned integer | parquet crate default | Parquet rows per row group. Must be greater than zero. Validated and persisted; not yet applied to provider-written files. |
+| `parquet_row_group_size_bytes` | size string or integer | parquet crate default | Target bytes per Parquet row group. Must be greater than zero. Validated and persisted; not yet applied to provider-written files. |
+| `target_file_size` | size string or integer | 512 MiB fallback | Target output file size for insertion and compaction. Session `ducklake.target_file_size` overrides metadata for write planning. |
+| `require_commit_message` | boolean | `false` | Require explicit commit metadata before committing a snapshot where supported. |
+| `rewrite_delete_threshold` | double in `[0, 1]` | `0.95` | Default threshold used by data-file rewrite compaction. |
+| `hive_file_pattern` | boolean | `true` | Write partitioned data in Hive-style folder layout. |
+| `delete_older_than` | interval string | `2 days` for cleanup-old-files when unset | Default age cutoff for file cleanup functions. |
+| `expire_older_than` | interval string | unset | Default age cutoff for snapshot expiration. When unset, expiration requires explicit versions or an explicit age argument. |
+| `auto_compact` | boolean | `true` | Enable automatic participation in flush/merge/rewrite/orphan cleanup. |
+| `per_thread_output` | boolean | not used by DataFusion writer | DuckDB writer option accepted for compatibility; DataFusion writes are planned by the provider, not DuckDB's per-thread output path. |
+| `write_deletion_vectors` | boolean | `false` | Experimental Iceberg V3 deletion-vector output. |
+| `sort_on_insert` | boolean | `true` | Sort inserted rows according to active `SET SORTED BY` metadata. |
+
+Set `data_inlining_row_limit` to `0` to disable inlined appends:
+
+```sql
+CALL ducklake_set_option('lake', 'data_inlining_row_limit', 0);
+```
+
+With the default setting, one append operation may be inlined only when the
+backend supports inlined appends, the table is eligible for inlining, and the
+total row count for that append stays within the configured limit. DataFusion
+may deliver one SQL `INSERT` as multiple record batches; the limit is checked
+across all batches for that append. If the append would exceed the limit, that
+append is written as Parquet data files. Previously committed inlined rows are
+not automatically flushed just because a later append crosses the threshold.
+
+Current provider append-time inlining eligibility is conservative: the backend
+must support inlined appends, and the write schema must use supported
+inlined-write types. Partitioned tables are supported; partition values are
+derived from the inlined row values when the rows are later flushed to Parquet.
+Supported inlined-write shapes include scalar, struct, list, and map columns;
+unsupported schemas use the Parquet append path. CTAS currently uses the
+Parquet path even when ordinary appends to the same table would inline.
 
 `ducklake_options` may also display metadata keys such as `version`,
 `created_by`, `data_path`, and `encrypted`; these are catalog metadata, not
@@ -1037,7 +1117,9 @@ CALL ducklake_flush_inlined_data(lake);
 ```
 
 The call flushes eligible inlined rows and inlined file deletions for the
-catalog, then refreshes registered DuckLake catalog providers.
+catalog, then refreshes registered DuckLake catalog providers. Inlined appends
+are enabled by default for eligible small appends; set metadata option
+`data_inlining_row_limit` to `0` to disable them.
 
 ### Merge Adjacent Files
 

@@ -75,6 +75,13 @@ async fn ducklake_sql_without_transaction(ctx: &SessionContext, sql: &str) -> Re
             if let Some(dataframe) = ducklake_comment_on_view_dataframe_for_sql(ctx, sql).await? {
                 return Ok(dataframe);
             }
+            #[cfg(any(
+                feature = "sqlite",
+                feature = "duckdb",
+                feature = "postgres",
+                feature = "quack"
+            ))]
+            refresh_registered_ducklake_catalog_session_defaults(ctx);
             return ctx.sql(sql).await;
         }
     };
@@ -90,6 +97,10 @@ async fn ducklake_sql_without_transaction(ctx: &SessionContext, sql: &str) -> Re
         }
         DuckLakeSqlAction::ResetMaxRetryCount => {
             reset_ducklake_max_retry_count(ctx)?;
+            Ok(empty_dataframe(ctx))
+        }
+        DuckLakeSqlAction::ResetDefaultDataInliningRowLimit => {
+            reset_ducklake_default_data_inlining_row_limit(ctx)?;
             Ok(empty_dataframe(ctx))
         }
         DuckLakeSqlAction::Delegate => {
@@ -181,6 +192,13 @@ async fn ducklake_sql_without_transaction(ctx: &SessionContext, sql: &str) -> Re
             if let Some(dataframe) = ducklake_delete_using_dataframe(ctx, &statement).await? {
                 return Ok(dataframe);
             }
+            #[cfg(any(
+                feature = "sqlite",
+                feature = "duckdb",
+                feature = "postgres",
+                feature = "quack"
+            ))]
+            refresh_registered_ducklake_catalog_session_defaults(ctx);
             ctx.sql(sql).await
         }
     }

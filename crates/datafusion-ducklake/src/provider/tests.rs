@@ -18,6 +18,49 @@ fn conflict_plan_retries_storage_conflicts_until_final_attempt() {
 }
 
 #[test]
+fn datafusion_local_object_store_path_absolutizes_relative_paths() {
+    let path = datafusion_local_object_store_path("data/main/file.parquet").unwrap();
+    let path = std::path::Path::new(&path);
+    assert!(path.is_absolute());
+    assert!(path.ends_with("data/main/file.parquet"));
+}
+
+#[test]
+fn datafusion_local_object_store_path_preserves_absolute_paths() {
+    let path = datafusion_local_object_store_path("/tmp/data/main/file.parquet").unwrap();
+    assert_eq!(path, "/tmp/data/main/file.parquet");
+}
+
+#[test]
+fn data_inlining_row_limit_defaults_to_duckdb_reference_value() {
+    assert_eq!(DEFAULT_DATA_INLINING_ROW_LIMIT, 10);
+}
+
+#[test]
+fn append_inlining_supports_current_scalar_write_schema() {
+    let schema = test_table_schema(vec![test_schema_field(1, "id", DuckLakeType::Int64)]);
+
+    assert!(append_inlining_supported_by_provider(&schema));
+}
+
+#[test]
+fn append_inlining_supports_nested_write_schema() {
+    let mut nested = test_schema_field(1, "items", DuckLakeType::List);
+    nested
+        .children
+        .push(test_schema_field(2, "item", DuckLakeType::Int32));
+    let nested_schema = test_table_schema(vec![nested]);
+    assert!(append_inlining_supported_by_provider(&nested_schema));
+}
+
+#[test]
+fn append_inlining_falls_back_for_unsupported_write_schema() {
+    let geometry_schema =
+        test_table_schema(vec![test_schema_field(1, "geom", DuckLakeType::Geometry)]);
+    assert!(!append_inlining_supported_by_provider(&geometry_schema));
+}
+
+#[test]
 fn conflict_plan_recognizes_datafusion_wrapped_storage_conflicts() {
     let plan = ConflictPlan {
         operation: "delete",
@@ -93,6 +136,44 @@ fn conflict_plan_formats_exhausted_error_for_operation() {
 #[test]
 fn conflict_plan_requires_fresh_staged_paths_per_attempt() {
     assert!(ConflictPlan::new("append").regenerates_staged_paths());
+}
+
+fn test_schema_field(field_id: i64, name: &str, ducklake_type: DuckLakeType) -> SchemaField {
+    SchemaField {
+        field_id: ColumnId(field_id),
+        name: name.into(),
+        type_name: ducklake_type.canonical_name(),
+        ducklake_type,
+        nulls_allowed: true,
+        initial_default: None,
+        column_order: 0,
+        children: Vec::new(),
+    }
+}
+
+fn test_table_schema(columns: Vec<SchemaField>) -> TableSchema {
+    fn index_field(
+        field: &SchemaField,
+        path: &mut Vec<usize>,
+        by_field_id: &mut HashMap<ColumnId, Vec<usize>>,
+    ) {
+        by_field_id.insert(field.field_id, path.clone());
+        for (idx, child) in field.children.iter().enumerate() {
+            path.push(idx);
+            index_field(child, path, by_field_id);
+            path.pop();
+        }
+    }
+
+    let mut by_field_id = HashMap::new();
+    for (idx, field) in columns.iter().enumerate() {
+        let mut path = vec![idx];
+        index_field(field, &mut path, &mut by_field_id);
+    }
+    TableSchema {
+        columns,
+        by_field_id,
+    }
 }
 
 #[test]

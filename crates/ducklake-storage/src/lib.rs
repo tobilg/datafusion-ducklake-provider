@@ -227,13 +227,14 @@ pub(crate) use catalog_objects::{
     CatalogObjectMutationPlan, CreateTableWithFilesCommitPlan, PlannedCreateTableWithFilesFile,
     ducklake_quote_identifier, ducklake_sql_string_literal, plan_create_schema_catalog_mutation,
     plan_create_table_catalog_mutation, plan_create_table_with_files_commit,
-    plan_create_view_catalog_mutation, plan_drop_schema_catalog_mutation,
-    plan_drop_table_catalog_mutation, plan_drop_view_catalog_mutation,
-    plan_rename_table_catalog_mutation,
+    plan_create_table_with_inlined_data_commit, plan_create_view_catalog_mutation,
+    plan_drop_schema_catalog_mutation, plan_drop_table_catalog_mutation,
+    plan_drop_view_catalog_mutation, plan_rename_table_catalog_mutation,
 };
 pub use catalog_objects::{
     CreateSchemaCommit, CreateTableColumn, CreateTableCommit, CreateTableWithFilesCommit,
-    CreateViewCommit, DropSchemaCommit, DropTableCommit, DropViewCommit, RenameTableCommit,
+    CreateTableWithInlinedDataCommit, CreateViewCommit, DropSchemaCommit, DropTableCommit,
+    DropViewCommit, RenameTableCommit,
 };
 
 #[path = "engine/schema_evolution.rs"]
@@ -602,6 +603,16 @@ pub trait CatalogBackend: Send + Sync {
         ))
     }
 
+    async fn commit_create_table_with_inlined_data(
+        &self,
+        _create: CreateTableWithInlinedDataCommit,
+    ) -> Result<ducklake_catalog::SnapshotId> {
+        Err(StorageError::Unsupported(
+            "DuckLake same-snapshot CREATE TABLE AS with inlined data is not supported by this catalog backend"
+                .into(),
+        ))
+    }
+
     async fn commit_create_view(
         &self,
         _create: CreateViewCommit,
@@ -865,6 +876,10 @@ mod catalog_metadata;
 
 #[path = "catalog/path.rs"]
 mod catalog_path;
+#[cfg(any(feature = "sqlite", feature = "quack"))]
+pub(crate) use catalog_path::join_cleanup_path_components;
+#[cfg(feature = "sqlite")]
+pub(crate) use catalog_path::resolve_catalog_file_path;
 pub use catalog_path::{
     LOCAL_OBJECT_STORE_URL, ResolvedObjectStorePath, ducklake_store_data_path,
     local_filesystem_path, path_is_within, resolve_object_store_path,
@@ -876,8 +891,8 @@ pub use catalog_path::{
     feature = "quack"
 ))]
 pub(crate) use catalog_path::{
-    join_cleanup_path_components, renamed_table_path_for_target_schema, resolve_catalog_file_path,
-    resolve_cleanup_file_path, scheduled_cleanup_path_for_table_file,
+    renamed_table_path_for_target_schema, resolve_cleanup_file_path,
+    scheduled_cleanup_path_for_table_file,
 };
 
 #[cfg(any(
@@ -1025,13 +1040,15 @@ mod inlined_values;
     feature = "postgres",
     feature = "quack"
 ))]
+#[allow(unused_imports)]
 pub(crate) use inlined_values::{
-    arrow_time_unit_nanos, duckdb_literal_to_json, format_date32, format_decimal_i128,
-    format_decimal_i256, format_interval_month_day_nano,
+    InlinedIntervalFormat, InlinedSqlDialect, arrow_time_unit_nanos, duckdb_literal_to_json,
+    format_date32, format_decimal_i128, format_decimal_i256, format_interval_month_day_nano,
     format_microsecond_interval_month_day_nano, format_time64, format_timestamp, format_uuid_bytes,
-    hex_encode_bytes, inlined_arrow_field_from_schema, inlined_nested_json_values_to_array,
+    hex_encode_bytes, inlined_arrow_field_from_schema, inlined_column_type,
+    inlined_duckdb_literal_value, inlined_nested_json_values_to_array,
     inlined_nested_values_to_array, json_string, parse_hex_bytes, parse_interval_month_day_nano,
-    parse_uuid_bytes,
+    parse_uuid_bytes, validate_inlined_append_for_dialect,
 };
 
 #[cfg(any(

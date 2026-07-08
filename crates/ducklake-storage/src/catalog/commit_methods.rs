@@ -202,6 +202,13 @@ macro_rules! impl_catalog_backend_commit_methods {
         }
 
         catalog_commit_method! {
+            fn commit_create_table_with_inlined_data(
+                &self,
+                create: $crate::CreateTableWithInlinedDataCommit
+            ) => $crate::commit_engine::CommitRequest::CreateTableWithInlinedData(create)
+        }
+
+        catalog_commit_method! {
             fn commit_create_view(&self, create: $crate::CreateViewCommit) =>
                 $crate::commit_engine::CommitRequest::CreateView(create)
         }

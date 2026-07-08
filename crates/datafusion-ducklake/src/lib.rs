@@ -50,6 +50,7 @@ pub mod config;
 ))]
 pub mod factory;
 mod materialize_exec;
+pub mod object_store;
 pub mod planner;
 pub mod provider;
 pub mod session;
@@ -62,7 +63,8 @@ pub use catalog::{
     register_ducklake_catalog_with_virtual_columns,
 };
 pub use config::{
-    DuckLakeConfig, register_ducklake_config_options, reset_ducklake_max_retry_count,
+    DuckLakeConfig, register_ducklake_config_options,
+    reset_ducklake_default_data_inlining_row_limit, reset_ducklake_max_retry_count,
     reset_ducklake_target_file_size, session_config_with_ducklake_options,
 };
 pub use datafusion;
@@ -73,6 +75,7 @@ pub use datafusion;
     feature = "quack"
 ))]
 pub use factory::{DuckLakeTableFactory, DuckLakeTableFunction, register_ducklake_table_function};
+pub use object_store::{DuckLakeObjectStoreConfig, register_ducklake_object_store};
 pub use planner::{DuckLakeVirtualColumnAnalyzer, register_ducklake_virtual_column_analyzer};
 pub use provider::{
     DuckLakePartitionSpec, DuckLakeTable, FlushInlinedDataResult, MaintenanceOperationResult,

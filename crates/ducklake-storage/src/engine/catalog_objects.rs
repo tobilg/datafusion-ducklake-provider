@@ -1,3 +1,5 @@
+use arrow::record_batch::RecordBatch;
+
 use crate::AppendFile;
 #[cfg(any(
     feature = "sqlite",
@@ -39,6 +41,15 @@ pub struct CreateTableWithFilesCommit {
     pub files: Vec<AppendFile>,
 }
 
+#[derive(Debug, Clone)]
+pub struct CreateTableWithInlinedDataCommit {
+    pub create: CreateTableCommit,
+    pub table_id: ducklake_catalog::TableId,
+    pub expected_snapshot: ducklake_catalog::SnapshotId,
+    pub batches: Vec<RecordBatch>,
+    pub rows_inserted: i64,
+}
+
 #[cfg(any(
     feature = "sqlite",
     feature = "duckdb",
@@ -64,6 +75,18 @@ pub(crate) struct CreateTableWithFilesCommitPlan {
     pub files: Vec<PlannedCreateTableWithFilesFile>,
     pub total_record_count: i64,
     pub total_file_size_bytes: i64,
+}
+
+#[cfg(any(
+    feature = "sqlite",
+    feature = "duckdb",
+    feature = "postgres",
+    feature = "quack"
+))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CreateTableWithInlinedDataCommitPlan {
+    pub catalog: CatalogObjectMutationPlan,
+    pub total_record_count: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -347,6 +370,47 @@ pub(crate) fn plan_create_table_with_files_commit(
         files,
         total_record_count,
         total_file_size_bytes,
+    })
+}
+
+#[cfg(any(
+    feature = "sqlite",
+    feature = "duckdb",
+    feature = "postgres",
+    feature = "quack"
+))]
+pub(crate) fn plan_create_table_with_inlined_data_commit(
+    create: &CreateTableWithInlinedDataCommit,
+    snapshot: CatalogSnapshotIds,
+    has_inlined_data_tables: bool,
+) -> Result<CreateTableWithInlinedDataCommitPlan> {
+    if create.rows_inserted <= 0 {
+        return Err(StorageError::Backend(
+            "DuckLake CREATE TABLE AS inlined commit received no rows".into(),
+        ));
+    }
+    validate_create_table_columns(&create.create.columns)?;
+    ensure_expected_snapshot(
+        "create-table-as",
+        create.expected_snapshot,
+        snapshot.snapshot_id,
+    )?;
+    if create.table_id.0 != snapshot.next_catalog_id {
+        return Err(StorageError::Backend(format!(
+            "DuckLake CREATE TABLE AS expected table id {}, found {}",
+            snapshot.next_catalog_id, create.table_id.0
+        )));
+    }
+    if !has_inlined_data_tables {
+        return Err(StorageError::Backend(
+            "DuckLake CREATE TABLE AS inlined commit requires ducklake_inlined_data_tables".into(),
+        ));
+    }
+
+    let catalog = plan_create_table_catalog_mutation(&create.create, snapshot)?;
+    Ok(CreateTableWithInlinedDataCommitPlan {
+        catalog,
+        total_record_count: create.rows_inserted,
     })
 }
 

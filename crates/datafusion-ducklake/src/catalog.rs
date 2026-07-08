@@ -27,15 +27,17 @@ use ducklake_catalog::{
 use ducklake_storage::sqlite::SqliteCatalog;
 use ducklake_storage::{CatalogBackend, StorageError};
 use ducklake_storage::{
-    CreateSchemaCommit, CreateTableCommit, CreateTableWithFilesCommit, CreateViewCommit,
-    DropSchemaCommit, DropTableCommit, DropViewCommit, create_table_columns_from_arrow_schema,
+    CreateSchemaCommit, CreateTableCommit, CreateTableWithFilesCommit,
+    CreateTableWithInlinedDataCommit, CreateViewCommit, DropSchemaCommit, DropTableCommit,
+    DropViewCommit, create_table_columns_from_arrow_schema,
 };
 use futures_util::future::BoxFuture;
 
 use crate::DuckLakeTable;
+use crate::config::{DUCKLAKE_DEFAULT_DATA_INLINING_ROW_LIMIT, DuckLakeConfig};
 use crate::planner::register_ducklake_virtual_column_analyzer;
 use crate::provider::{
-    StagedCreateTableAppendFile, stage_create_table_append_files,
+    StagedCreateTableAppendFile, StagedCreateTableData, stage_create_table_data,
     write_staged_parquet_from_runtime_env,
 };
 
@@ -48,6 +50,7 @@ pub struct DuckLakeCatalog<B> {
     snapshot: Option<SnapshotSelector>,
     read_only: bool,
     runtime_env: Option<Arc<RuntimeEnv>>,
+    session_default_data_inlining_row_limit: Arc<RwLock<usize>>,
 }
 
 impl<B> Debug for DuckLakeCatalog<B> {
@@ -81,6 +84,9 @@ where
             snapshot: None,
             read_only: false,
             runtime_env: None,
+            session_default_data_inlining_row_limit: Arc::new(RwLock::new(
+                DUCKLAKE_DEFAULT_DATA_INLINING_ROW_LIMIT,
+            )),
         };
         catalog.refresh().await?;
         Ok(catalog)
@@ -96,6 +102,9 @@ where
             snapshot: Some(snapshot),
             read_only: false,
             runtime_env: None,
+            session_default_data_inlining_row_limit: Arc::new(RwLock::new(
+                DUCKLAKE_DEFAULT_DATA_INLINING_ROW_LIMIT,
+            )),
         };
         catalog.refresh().await?;
         Ok(catalog)
@@ -111,6 +120,9 @@ where
             snapshot: None,
             read_only: false,
             runtime_env: None,
+            session_default_data_inlining_row_limit: Arc::new(RwLock::new(
+                DUCKLAKE_DEFAULT_DATA_INLINING_ROW_LIMIT,
+            )),
         };
         catalog.refresh().await?;
         Ok(catalog)
@@ -129,6 +141,9 @@ where
             snapshot: Some(snapshot),
             read_only: false,
             runtime_env: None,
+            session_default_data_inlining_row_limit: Arc::new(RwLock::new(
+                DUCKLAKE_DEFAULT_DATA_INLINING_ROW_LIMIT,
+            )),
         };
         catalog.refresh().await?;
         Ok(catalog)
@@ -198,6 +213,10 @@ where
         Ok(())
     }
 
+    pub(crate) fn set_session_default_data_inlining_row_limit(&self, limit: usize) {
+        *write_lock(&self.session_default_data_inlining_row_limit) = limit;
+    }
+
     pub async fn refresh(&self) -> Result<()> {
         validate_metadata(&self.backend).await?;
         let snapshot = resolve_catalog_snapshot(&self.backend, self.snapshot).await?;
@@ -239,6 +258,7 @@ where
                     self.snapshot,
                     self.read_only,
                     self.runtime_env.clone(),
+                    Arc::clone(&self.session_default_data_inlining_row_limit),
                 ))
             });
             provider.set_object_names(object_names);
@@ -249,6 +269,15 @@ where
         *write_lock(&self.schemas) = providers;
         Ok(())
     }
+}
+
+fn ducklake_session_default_data_inlining_row_limit(ctx: &SessionContext) -> usize {
+    ctx.state()
+        .config_options()
+        .extensions
+        .get::<DuckLakeConfig>()
+        .map(DuckLakeConfig::default_data_inlining_row_limit)
+        .unwrap_or(DUCKLAKE_DEFAULT_DATA_INLINING_ROW_LIMIT)
 }
 
 #[cfg(feature = "sqlite")]
@@ -322,6 +351,7 @@ where
             self.snapshot,
             self.read_only,
             self.runtime_env.clone(),
+            Arc::clone(&self.session_default_data_inlining_row_limit),
         ));
         write_lock(&self.schemas).insert(name.to_string(), provider);
         Ok(None)
@@ -376,6 +406,7 @@ pub struct DuckLakeSchema<B> {
     snapshot: Option<SnapshotSelector>,
     read_only: bool,
     runtime_env: Option<Arc<RuntimeEnv>>,
+    session_default_data_inlining_row_limit: Arc<RwLock<usize>>,
 }
 
 impl<B> Debug for DuckLakeSchema<B> {
@@ -403,6 +434,7 @@ where
         snapshot: Option<SnapshotSelector>,
         read_only: bool,
         runtime_env: Option<Arc<RuntimeEnv>>,
+        session_default_data_inlining_row_limit: Arc<RwLock<usize>>,
     ) -> Self {
         Self {
             backend,
@@ -414,6 +446,7 @@ where
             snapshot,
             read_only,
             runtime_env,
+            session_default_data_inlining_row_limit,
         }
     }
 
@@ -636,12 +669,13 @@ where
         if batches.is_empty() {
             commit_create_table_blocking(Arc::clone(&self.backend), commit)?;
         } else {
-            commit_create_table_with_files_blocking(
+            commit_create_table_with_data_blocking(
                 Arc::clone(&self.backend),
                 commit,
                 table.schema(),
                 batches,
                 self.runtime_env.clone(),
+                *read_lock(&self.session_default_data_inlining_row_limit),
             )?;
         }
         write_lock(&self.object_names).insert_table(name);
@@ -1135,12 +1169,13 @@ fn schema_at_snapshot(schemas: Vec<SchemaEntry>, schema_name: &str) -> Result<Sc
     )
 }
 
-fn commit_create_table_with_files_blocking<B>(
+fn commit_create_table_with_data_blocking<B>(
     backend: Arc<B>,
     commit: CreateTableCommit,
     input_schema: SchemaRef,
     batches: Vec<RecordBatch>,
     runtime_env: Option<Arc<RuntimeEnv>>,
+    session_default_data_inlining_row_limit: usize,
 ) -> Result<SnapshotId>
 where
     B: CatalogBackend + 'static,
@@ -1161,7 +1196,7 @@ where
                     .map_err(to_df_err)?;
                 let schema = schema_at_snapshot(schemas, &commit.schema_name)?;
                 let table_id = TableId(latest.next_catalog_id);
-                let staged = stage_create_table_append_files(
+                let staged = stage_create_table_data(
                     &metadata,
                     schema,
                     &latest,
@@ -1170,24 +1205,62 @@ where
                     &commit.columns,
                     &input_schema,
                     &batches,
+                    backend.supports_inlined_appends(),
+                    session_default_data_inlining_row_limit,
                 )?;
-                let written_paths =
-                    write_staged_create_files(&staged, runtime_env.as_ref()).await?;
-                let files = staged.into_iter().map(|staged| staged.file).collect();
-                let create = CreateTableWithFilesCommit {
-                    create: commit.clone(),
-                    table_id,
-                    expected_snapshot: latest.snapshot_id,
-                    files,
-                };
-                match backend.commit_create_table_with_files(create).await {
-                    Ok(snapshot) => return Ok(snapshot),
-                    Err(err) if err.is_conflict() && attempt < 63 => {
-                        cleanup_create_table_files(runtime_env.as_ref(), &written_paths).await;
+                match staged {
+                    StagedCreateTableData::Empty => {
+                        let create = CreateTableCommit {
+                            schema_name: commit.schema_name.clone(),
+                            table_name: commit.table_name.clone(),
+                            columns: commit.columns.clone(),
+                            commit_message: commit.commit_message.clone(),
+                        };
+                        match backend.commit_create_table(create).await {
+                            Ok(snapshot) => return Ok(snapshot),
+                            Err(err) if err.is_conflict() && attempt < 63 => {}
+                            Err(err) => return Err(to_df_err(err)),
+                        }
                     }
-                    Err(err) => {
-                        cleanup_create_table_files(runtime_env.as_ref(), &written_paths).await;
-                        return Err(to_df_err(err));
+                    StagedCreateTableData::Inlined {
+                        batches,
+                        rows_inserted,
+                    } => {
+                        let create = CreateTableWithInlinedDataCommit {
+                            create: commit.clone(),
+                            table_id,
+                            expected_snapshot: latest.snapshot_id,
+                            batches,
+                            rows_inserted,
+                        };
+                        match backend.commit_create_table_with_inlined_data(create).await {
+                            Ok(snapshot) => return Ok(snapshot),
+                            Err(err) if err.is_conflict() && attempt < 63 => {}
+                            Err(err) => return Err(to_df_err(err)),
+                        }
+                    }
+                    StagedCreateTableData::Files(staged) => {
+                        let written_paths =
+                            write_staged_create_files(&staged, runtime_env.as_ref()).await?;
+                        let files = staged.into_iter().map(|staged| staged.file).collect();
+                        let create = CreateTableWithFilesCommit {
+                            create: commit.clone(),
+                            table_id,
+                            expected_snapshot: latest.snapshot_id,
+                            files,
+                        };
+                        match backend.commit_create_table_with_files(create).await {
+                            Ok(snapshot) => return Ok(snapshot),
+                            Err(err) if err.is_conflict() && attempt < 63 => {
+                                cleanup_create_table_files(runtime_env.as_ref(), &written_paths)
+                                    .await;
+                            }
+                            Err(err) => {
+                                cleanup_create_table_files(runtime_env.as_ref(), &written_paths)
+                                    .await;
+                                return Err(to_df_err(err));
+                            }
+                        }
                     }
                 }
             }
@@ -1197,7 +1270,7 @@ where
         })
     })
     .join()
-    .map_err(|_| DataFusionError::Plan("DuckLake create-table-with-files commit panicked".into()))?
+    .map_err(|_| DataFusionError::Plan("DuckLake create-table-with-data commit panicked".into()))?
 }
 
 fn commit_create_table_blocking<B>(backend: Arc<B>, commit: CreateTableCommit) -> Result<SnapshotId>
@@ -1319,6 +1392,9 @@ where
         snapshot: None,
         read_only: options.read_only,
         runtime_env: Some(ctx.state().runtime_env().clone()),
+        session_default_data_inlining_row_limit: Arc::new(RwLock::new(
+            ducklake_session_default_data_inlining_row_limit(ctx),
+        )),
     };
     catalog.refresh().await?;
     Ok(ctx.register_catalog(name, Arc::new(catalog)))
@@ -1363,6 +1439,9 @@ where
         snapshot: Some(snapshot),
         read_only: options.read_only,
         runtime_env: Some(ctx.state().runtime_env().clone()),
+        session_default_data_inlining_row_limit: Arc::new(RwLock::new(
+            ducklake_session_default_data_inlining_row_limit(ctx),
+        )),
     };
     catalog.refresh().await?;
     Ok(ctx.register_catalog(name, Arc::new(catalog)))
@@ -1387,6 +1466,9 @@ where
         snapshot: None,
         read_only: false,
         runtime_env: Some(ctx.state().runtime_env().clone()),
+        session_default_data_inlining_row_limit: Arc::new(RwLock::new(
+            ducklake_session_default_data_inlining_row_limit(ctx),
+        )),
     };
     catalog.refresh().await?;
     Ok(ctx.register_catalog(name, Arc::new(catalog)))
@@ -1412,6 +1494,9 @@ where
         snapshot: Some(snapshot),
         read_only: false,
         runtime_env: Some(ctx.state().runtime_env().clone()),
+        session_default_data_inlining_row_limit: Arc::new(RwLock::new(
+            ducklake_session_default_data_inlining_row_limit(ctx),
+        )),
     };
     catalog.refresh().await?;
     Ok(ctx.register_catalog(name, Arc::new(catalog)))
@@ -1438,6 +1523,9 @@ where
         snapshot: None,
         read_only: false,
         runtime_env: Some(ctx.state().runtime_env().clone()),
+        session_default_data_inlining_row_limit: Arc::new(RwLock::new(
+            ducklake_session_default_data_inlining_row_limit(ctx),
+        )),
     };
     catalog.refresh().await?;
     Ok(ctx.register_catalog(name, Arc::new(catalog)))

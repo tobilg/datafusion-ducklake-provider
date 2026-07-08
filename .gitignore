@@ -29,3 +29,7 @@ internal-docs/
 
 __pycache__/
 *.pyc
+
+data/
+*.sqlite
+*.duckdb

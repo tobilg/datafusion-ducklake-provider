@@ -8,9 +8,7 @@ use datafusion::catalog::{
 };
 use datafusion::common::{ScalarValue, not_impl_err};
 use datafusion::error::{DataFusionError, Result};
-use datafusion::execution::object_store::ObjectStoreUrl;
 use datafusion::logical_expr::{CreateExternalTable, Expr};
-use datafusion::object_store::{ObjectStore, local::LocalFileSystem, parse_url_opts};
 use datafusion::prelude::SessionContext;
 use ducklake_catalog::{SnapshotId, SnapshotSelector};
 use ducklake_storage::CatalogBackend;
@@ -24,6 +22,9 @@ use ducklake_storage::quack::{QuackCatalog, QuackCommitMode};
 use ducklake_storage::sqlite::SqliteCatalog;
 
 use crate::DuckLakeTable;
+use crate::object_store::{
+    ducklake_object_store_config_from_options, register_ducklake_object_store_with_session,
+};
 use crate::planner::register_ducklake_virtual_column_analyzer;
 
 #[derive(Default)]
@@ -48,7 +49,9 @@ impl TableProviderFactory for DuckLakeTableFactory {
                 cmd.file_type
             );
         }
-        register_object_store_from_options(state, &cmd.options)?;
+        if let Some(config) = ducklake_object_store_config_from_options(&cmd.options) {
+            register_ducklake_object_store_with_session(state, &config)?;
+        }
 
         let schema_name = cmd
             .options
@@ -238,7 +241,9 @@ impl Debug for DuckLakeTableFunction {
 
 impl TableFunctionImpl for DuckLakeTableFunction {
     fn call_with_args(&self, args: TableFunctionArgs) -> Result<Arc<dyn TableProvider>> {
-        register_object_store_from_options(args.session(), &self.options)?;
+        if let Some(config) = ducklake_object_store_config_from_options(&self.options) {
+            register_ducklake_object_store_with_session(args.session(), &config)?;
+        }
         let call = parse_ducklake_table_function_args(args.exprs())?;
         let backend = self
             .options
@@ -589,59 +594,3 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
     era * 146_097 + day_of_era - 719_468
 }
-
-fn register_object_store_from_options(
-    state: &dyn Session,
-    options: &HashMap<String, String>,
-) -> Result<()> {
-    let Some(raw_url) = options.get("object_store_url") else {
-        return Ok(());
-    };
-
-    let object_store_url = ObjectStoreUrl::parse(raw_url)?;
-
-    let store: Arc<dyn ObjectStore> =
-        if let Some(local_path) = options.get("object_store_local_path") {
-            Arc::new(LocalFileSystem::new_with_prefix(local_path).map_err(object_store_err)?)
-        } else {
-            let config = object_store_config_options(options);
-            let (store, object_path) = parse_url_opts(
-                object_store_url.as_ref(),
-                config
-                    .iter()
-                    .map(|(key, value)| (key.as_str(), value.as_str())),
-            )
-            .map_err(object_store_err)?;
-            if !object_path.as_ref().is_empty() {
-                return Err(DataFusionError::Plan(format!(
-                    "DuckLake object_store_url must identify a store root, got path {}",
-                    object_path
-                )));
-            }
-            Arc::from(store)
-        };
-
-    state
-        .runtime_env()
-        .register_object_store(object_store_url.as_ref(), store);
-    Ok(())
-}
-
-fn object_store_config_options(options: &HashMap<String, String>) -> Vec<(String, String)> {
-    options
-        .iter()
-        .filter_map(|(key, value)| {
-            key.strip_prefix("object_store_config.")
-                .or_else(|| key.strip_prefix("object_store_config_"))
-                .map(|stripped| (stripped.to_string(), value.clone()))
-        })
-        .collect()
-}
-
-fn object_store_err(err: datafusion::object_store::Error) -> DataFusionError {
-    DataFusionError::External(Box::new(err))
-}
-
-#[cfg(test)]
-#[path = "factory/tests.rs"]
-mod tests;

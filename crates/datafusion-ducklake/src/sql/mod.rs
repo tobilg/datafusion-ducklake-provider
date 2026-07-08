@@ -217,7 +217,10 @@ use crate::config::register_ducklake_config_options;
 use crate::config::{
     DuckLakeConfig, DuckLakePendingCommitInfo, ensure_ducklake_config_options, parse_size_bytes,
 };
-use crate::config::{reset_ducklake_max_retry_count, reset_ducklake_target_file_size};
+use crate::config::{
+    reset_ducklake_default_data_inlining_row_limit, reset_ducklake_max_retry_count,
+    reset_ducklake_target_file_size,
+};
 
 include!("state.rs");
 include!("frontend.rs");

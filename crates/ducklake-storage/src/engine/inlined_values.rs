@@ -1,3 +1,8 @@
+#![allow(dead_code)]
+// Inlined-data conversion is deliberately centralized for all catalog
+// backends. Each feature profile uses a different subset of the encoders,
+// decoders, and SQL builders in this module.
+
 use std::future::Future;
 use std::io::Cursor;
 use std::sync::Arc;
@@ -5,10 +10,10 @@ use std::sync::Arc;
 use arrow::array::{
     Array, ArrayRef, BinaryArray, BooleanArray, Date32Array, Decimal128Array, Decimal256Array,
     FixedSizeBinaryArray, Float32Array, Float64Array, Int8Array, Int16Array, Int32Array,
-    Int64Array, IntervalMonthDayNanoArray, StringArray, Time64MicrosecondArray,
-    Time64NanosecondArray, TimestampMicrosecondArray, TimestampMillisecondArray,
-    TimestampNanosecondArray, TimestampSecondArray, UInt8Array, UInt16Array, UInt32Array,
-    UInt64Array, new_empty_array,
+    Int64Array, IntervalMonthDayNanoArray, LargeListArray, ListArray, MapArray, StringArray,
+    StructArray, Time64MicrosecondArray, Time64NanosecondArray, TimestampMicrosecondArray,
+    TimestampMillisecondArray, TimestampNanosecondArray, TimestampSecondArray, UInt8Array,
+    UInt16Array, UInt32Array, UInt64Array, new_empty_array,
 };
 use arrow::datatypes::{
     DataType, Field, IntervalMonthDayNano, IntervalUnit, Schema, TimeUnit, i256,
@@ -25,6 +30,7 @@ use crate::{
     TableSchema,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InlinedIntervalFormat {
     PreserveNanoseconds,
     MicrosecondsOnly(&'static str),
@@ -243,6 +249,250 @@ where
     }
 }
 
+pub(crate) fn inlined_duckdb_literal_value(
+    field: &SchemaField,
+    array: &dyn Array,
+    row: usize,
+    context: &str,
+    interval_format: InlinedIntervalFormat,
+) -> Result<String> {
+    if array.is_null(row) {
+        return Ok("NULL".into());
+    }
+
+    match field.ducklake_type {
+        DuckLakeType::Struct => inlined_struct_duckdb_literal(
+            field,
+            typed_array::<StructArray>(field, array)?,
+            row,
+            context,
+            interval_format,
+        ),
+        DuckLakeType::List => {
+            inlined_list_duckdb_literal(field, array, row, context, interval_format)
+        }
+        DuckLakeType::Map => inlined_map_duckdb_literal(
+            field,
+            typed_array::<MapArray>(field, array)?,
+            row,
+            context,
+            interval_format,
+        ),
+        _ => {
+            let value = inlined_scalar_value(field, array, row, context, interval_format)?;
+            inlined_scalar_duckdb_literal(field, value)
+        }
+    }
+}
+
+fn inlined_struct_duckdb_literal(
+    field: &SchemaField,
+    array: &StructArray,
+    row: usize,
+    context: &str,
+    interval_format: InlinedIntervalFormat,
+) -> Result<String> {
+    if array.columns().len() != field.children.len() {
+        return Err(StorageError::Backend(format!(
+            "DuckLake struct field {} has {} Arrow children but {} schema children",
+            field.name,
+            array.columns().len(),
+            field.children.len()
+        )));
+    }
+    let mut values = Vec::with_capacity(field.children.len());
+    for (child, child_array) in field.children.iter().zip(array.columns()) {
+        values.push(format!(
+            "{}: {}",
+            sql_string_literal(&child.name),
+            inlined_duckdb_literal_value(
+                child,
+                child_array.as_ref(),
+                row,
+                context,
+                interval_format,
+            )?
+        ));
+    }
+    Ok(format!("{{{}}}", values.join(", ")))
+}
+
+fn inlined_list_duckdb_literal(
+    field: &SchemaField,
+    array: &dyn Array,
+    row: usize,
+    context: &str,
+    interval_format: InlinedIntervalFormat,
+) -> Result<String> {
+    let child = field.children.first().ok_or_else(|| {
+        StorageError::Backend(format!("DuckLake list field {} has no child", field.name))
+    })?;
+    if let Some(array) = array.as_any().downcast_ref::<ListArray>() {
+        let offsets = array.value_offsets();
+        let start = usize::try_from(offsets[row]).map_err(|_| {
+            StorageError::Backend(format!(
+                "DuckLake list field {} has negative offset",
+                field.name
+            ))
+        })?;
+        let end = usize::try_from(offsets[row + 1]).map_err(|_| {
+            StorageError::Backend(format!(
+                "DuckLake list field {} has negative offset",
+                field.name
+            ))
+        })?;
+        return inlined_list_range_duckdb_literal(
+            child,
+            array.values().as_ref(),
+            start,
+            end,
+            context,
+            interval_format,
+        );
+    }
+    if let Some(array) = array.as_any().downcast_ref::<LargeListArray>() {
+        let offsets = array.value_offsets();
+        let start = usize::try_from(offsets[row]).map_err(|_| {
+            StorageError::Backend(format!(
+                "DuckLake list field {} has negative offset",
+                field.name
+            ))
+        })?;
+        let end = usize::try_from(offsets[row + 1]).map_err(|_| {
+            StorageError::Backend(format!(
+                "DuckLake list field {} has negative offset",
+                field.name
+            ))
+        })?;
+        return inlined_list_range_duckdb_literal(
+            child,
+            array.values().as_ref(),
+            start,
+            end,
+            context,
+            interval_format,
+        );
+    }
+    Err(inlined_append_type_error(field, array.data_type()))
+}
+
+fn inlined_list_range_duckdb_literal(
+    child: &SchemaField,
+    values: &dyn Array,
+    start: usize,
+    end: usize,
+    context: &str,
+    interval_format: InlinedIntervalFormat,
+) -> Result<String> {
+    let mut rendered = Vec::with_capacity(end.saturating_sub(start));
+    for idx in start..end {
+        rendered.push(inlined_duckdb_literal_value(
+            child,
+            values,
+            idx,
+            context,
+            interval_format,
+        )?);
+    }
+    Ok(format!("[{}]", rendered.join(", ")))
+}
+
+fn inlined_map_duckdb_literal(
+    field: &SchemaField,
+    array: &MapArray,
+    row: usize,
+    context: &str,
+    interval_format: InlinedIntervalFormat,
+) -> Result<String> {
+    if field.children.len() != 2 {
+        return Err(StorageError::Backend(format!(
+            "DuckLake map field {} must have key and value children",
+            field.name
+        )));
+    }
+    let key_field = &field.children[0];
+    let value_field = &field.children[1];
+    let offsets = array.value_offsets();
+    let start = usize::try_from(offsets[row]).map_err(|_| {
+        StorageError::Backend(format!(
+            "DuckLake map field {} has negative offset",
+            field.name
+        ))
+    })?;
+    let end = usize::try_from(offsets[row + 1]).map_err(|_| {
+        StorageError::Backend(format!(
+            "DuckLake map field {} has negative offset",
+            field.name
+        ))
+    })?;
+    let keys = array.keys();
+    let values = array.values();
+    let mut rendered = Vec::with_capacity(end.saturating_sub(start));
+    for idx in start..end {
+        let key =
+            inlined_duckdb_literal_value(key_field, keys.as_ref(), idx, context, interval_format)?;
+        if key.eq_ignore_ascii_case("null") {
+            return Err(StorageError::Backend(format!(
+                "DuckLake map field {} contains NULL key",
+                field.name
+            )));
+        }
+        let value = inlined_duckdb_literal_value(
+            value_field,
+            values.as_ref(),
+            idx,
+            context,
+            interval_format,
+        )?;
+        rendered.push(format!("{key}={value}"));
+    }
+    Ok(format!("{{{}}}", rendered.join(", ")))
+}
+
+fn inlined_scalar_duckdb_literal(field: &SchemaField, value: InlinedScalarValue) -> Result<String> {
+    Ok(match value {
+        InlinedScalarValue::Null => "NULL".into(),
+        InlinedScalarValue::Boolean(value) => value.to_string(),
+        InlinedScalarValue::Int8(value) => value.to_string(),
+        InlinedScalarValue::Int16(value) => value.to_string(),
+        InlinedScalarValue::Int32(value) => value.to_string(),
+        InlinedScalarValue::Int64(value) => value.to_string(),
+        InlinedScalarValue::UInt8(value) => value.to_string(),
+        InlinedScalarValue::UInt16(value) => value.to_string(),
+        InlinedScalarValue::UInt32(value) => value.to_string(),
+        InlinedScalarValue::UInt64(value) => value.to_string(),
+        InlinedScalarValue::Float32(value) if value.is_finite() => value.to_string(),
+        InlinedScalarValue::Float64(value) if value.is_finite() => value.to_string(),
+        InlinedScalarValue::Float32(value) => sql_cast_string_literal(&value.to_string(), "FLOAT"),
+        InlinedScalarValue::Float64(value) => sql_cast_string_literal(&value.to_string(), "DOUBLE"),
+        InlinedScalarValue::Text(value) => match field.ducklake_type {
+            DuckLakeType::Decimal { .. }
+            | DuckLakeType::Int128
+            | DuckLakeType::UInt128
+            | DuckLakeType::Date
+            | DuckLakeType::Time
+            | DuckLakeType::TimeNs
+            | DuckLakeType::Timestamp
+            | DuckLakeType::TimestampS
+            | DuckLakeType::TimestampMs
+            | DuckLakeType::TimestampUs
+            | DuckLakeType::TimestampNs
+            | DuckLakeType::TimestampTz
+            | DuckLakeType::TimeTz
+            | DuckLakeType::Interval
+            | DuckLakeType::Varchar
+            | DuckLakeType::Json
+            | DuckLakeType::Uuid => sql_string_literal(&value),
+            ref other => {
+                return Err(StorageError::Unsupported(format!(
+                    "DuckLake inlined literal cannot encode type {other} as text"
+                )));
+            }
+        },
+        InlinedScalarValue::Bytes(value) => sql_string_literal(&hex_encode_bytes(&value)),
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InlinedNestedValuesFormat {
     DuckDbLiteral,
@@ -392,7 +642,7 @@ macro_rules! impl_inlined_scalar_decoder_methods {
     };
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", test))]
 macro_rules! impl_inlined_scalar_string_decoder_method {
     (
         value = $value:ty,
@@ -1329,9 +1579,12 @@ pub(crate) fn duckdb_literal_to_json(field: &SchemaField, raw: &str) -> Result<S
             &duckdb_unquote(raw),
             "DuckDB inlined literal",
         )?))),
-        DuckLakeType::Blob | DuckLakeType::Variant | DuckLakeType::Geometry => Ok(json_string(
-            &hex_encode_bytes(&parse_hex_bytes(raw, "DuckDB inlined literal")?),
-        )),
+        DuckLakeType::Blob | DuckLakeType::Variant | DuckLakeType::Geometry => {
+            Ok(json_string(&hex_encode_bytes(&parse_hex_bytes(
+                &duckdb_unquote(raw),
+                "DuckDB inlined literal",
+            )?)))
+        }
         DuckLakeType::Unknown => Err(StorageError::Unsupported(format!(
             "Inlined DuckLake type {} is not supported",
             field.type_name
@@ -2154,6 +2407,12 @@ pub(crate) fn inlined_column_type(
     field: &SchemaField,
     dialect: InlinedSqlDialect,
 ) -> Result<String> {
+    if matches!(
+        field.ducklake_type,
+        DuckLakeType::Struct | DuckLakeType::List | DuckLakeType::Map
+    ) {
+        return nested_inlined_column_type(field, dialect);
+    }
     match dialect {
         InlinedSqlDialect::Sqlite => sqlite_inlined_column_type(field),
         InlinedSqlDialect::DuckDbFile => duckdb_inlined_column_type(field, "DuckDB-file"),
@@ -2162,11 +2421,64 @@ pub(crate) fn inlined_column_type(
     }
 }
 
+fn nested_inlined_column_type(field: &SchemaField, dialect: InlinedSqlDialect) -> Result<String> {
+    match dialect {
+        InlinedSqlDialect::Sqlite | InlinedSqlDialect::Postgres => Ok("VARCHAR".into()),
+        InlinedSqlDialect::DuckDbFile | InlinedSqlDialect::Quack => {
+            duckdb_nested_inlined_column_type(field, dialect)
+        }
+    }
+}
+
+fn duckdb_nested_inlined_column_type(
+    field: &SchemaField,
+    dialect: InlinedSqlDialect,
+) -> Result<String> {
+    match field.ducklake_type {
+        DuckLakeType::Struct => {
+            let mut children = Vec::with_capacity(field.children.len());
+            for child in &field.children {
+                children.push(format!(
+                    "{} {}",
+                    crate::ducklake_quote_identifier(&child.name),
+                    inlined_column_type(child, dialect)?
+                ));
+            }
+            Ok(format!("STRUCT({})", children.join(", ")))
+        }
+        DuckLakeType::List => {
+            let child = field.children.first().ok_or_else(|| {
+                StorageError::Backend(format!("DuckLake list field {} has no child", field.name))
+            })?;
+            Ok(format!("{}[]", inlined_column_type(child, dialect)?))
+        }
+        DuckLakeType::Map => {
+            if field.children.len() != 2 {
+                return Err(StorageError::Backend(format!(
+                    "DuckLake map field {} must have key and value children",
+                    field.name
+                )));
+            }
+            Ok(format!(
+                "MAP({}, {})",
+                inlined_column_type(&field.children[0], dialect)?,
+                inlined_column_type(&field.children[1], dialect)?
+            ))
+        }
+        ref other => Err(StorageError::Unsupported(format!(
+            "Inlined append writes do not support nested DuckLake type {other}"
+        ))),
+    }
+}
+
 #[cfg(any(feature = "duckdb", test))]
 pub(crate) fn duckdb_inlined_value_needs_cast(field: &SchemaField) -> bool {
     matches!(
         field.ducklake_type,
-        DuckLakeType::UInt64
+        DuckLakeType::Struct
+            | DuckLakeType::List
+            | DuckLakeType::Map
+            | DuckLakeType::UInt64
             | DuckLakeType::Int128
             | DuckLakeType::UInt128
             | DuckLakeType::Decimal { .. }
@@ -2318,15 +2630,69 @@ where
     T: FnMut(&SchemaField) -> Result<()>,
 {
     for field in &schema.columns {
-        if !field.children.is_empty() {
-            return Err(StorageError::Unsupported(format!(
-                "Inlined append writes do not yet support nested column {}",
-                field.name
-            )));
-        }
-        validate_type(field)?;
+        validate_inlined_write_field(field, &mut validate_type)?;
     }
     Ok(())
+}
+
+fn validate_inlined_write_field<T>(field: &SchemaField, validate_type: &mut T) -> Result<()>
+where
+    T: FnMut(&SchemaField) -> Result<()>,
+{
+    if is_inlined_system_column_name(&field.name) {
+        return Err(StorageError::Unsupported(format!(
+            "Inlined append writes cannot use reserved DuckLake inlined-data column name {}",
+            field.name
+        )));
+    }
+    match field.ducklake_type {
+        DuckLakeType::Geometry => {
+            return Err(StorageError::Unsupported(
+                "Inlined append writes do not support DuckLake GEOMETRY columns".into(),
+            ));
+        }
+        DuckLakeType::Variant => {
+            return Err(StorageError::Unsupported(
+                "Inlined append writes do not support DuckLake VARIANT columns".into(),
+            ));
+        }
+        DuckLakeType::Struct | DuckLakeType::List | DuckLakeType::Map => {
+            validate_nested_field_shape(field)?;
+            validate_type(field)?;
+            for child in &field.children {
+                validate_inlined_write_field(child, validate_type)?;
+            }
+            Ok(())
+        }
+        _ => validate_type(field),
+    }
+}
+
+fn validate_nested_field_shape(field: &SchemaField) -> Result<()> {
+    match field.ducklake_type {
+        DuckLakeType::Struct => Ok(()),
+        DuckLakeType::List if field.children.len() == 1 => Ok(()),
+        DuckLakeType::Map if field.children.len() == 2 => Ok(()),
+        DuckLakeType::List => Err(StorageError::Backend(format!(
+            "DuckLake list field {} must have exactly one child",
+            field.name
+        ))),
+        DuckLakeType::Map => Err(StorageError::Backend(format!(
+            "DuckLake map field {} must have key and value children",
+            field.name
+        ))),
+        ref other => Err(StorageError::Backend(format!(
+            "DuckLake field {} is not nested: {other}",
+            field.name
+        ))),
+    }
+}
+
+fn is_inlined_system_column_name(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "row_id" | "begin_snapshot" | "end_snapshot"
+    )
 }
 
 pub(crate) fn validate_inlined_append_for_dialect(

@@ -132,6 +132,7 @@ def build_profile(name: str) -> Profile:
                     "provider sqlite smoke",
                     "cargo test -p datafusion-ducklake-provider --features sqlite --test select",
                 ),
+                Step("cli sqlite tests", "cargo test -p datafusion-ducklake-cli"),
                 Step("package layout", "scripts/check-package-layout.sh", kind="check"),
             ],
             teardown=[],

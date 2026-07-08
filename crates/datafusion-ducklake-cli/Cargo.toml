@@ -1,0 +1,36 @@
+[package]
+name = "datafusion-ducklake-cli"
+version = "0.1.0"
+description = "Interactive and scriptable SQL shell for datafusion-ducklake-provider."
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+categories = ["command-line-utilities", "database"]
+keywords = ["datafusion", "ducklake", "lakehouse", "cli"]
+
+[dependencies]
+clap.workspace = true
+datafusion-ducklake-provider = { version = "0.1.0", path = "../datafusion-ducklake", default-features = false }
+rustyline.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[features]
+default = ["sqlite"]
+embedded = ["sqlite", "duckdb"]
+remote = ["postgres", "quack"]
+all-backends = ["embedded", "remote", "object-store-s3"]
+object-store-s3 = ["datafusion-ducklake-provider/object-store-s3"]
+sqlite = ["datafusion-ducklake-provider/sqlite"]
+duckdb = ["datafusion-ducklake-provider/duckdb"]
+postgres = ["datafusion-ducklake-provider/postgres"]
+quack = ["datafusion-ducklake-provider/quack"]
+
+[[bin]]
+name = "ducklake-cli"
+path = "src/main.rs"

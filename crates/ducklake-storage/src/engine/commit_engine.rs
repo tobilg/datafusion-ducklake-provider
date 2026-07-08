@@ -14,10 +14,11 @@ use crate::commit::{
 use crate::{
     AddColumnCommit, AppendFile, ColumnDefaultCommit, ColumnNullabilityCommit, ColumnTypeCommit,
     ColumnTypeTreeCommit, CreateSchemaCommit, CreateTableCommit, CreateTableWithFilesCommit,
-    CreateViewCommit, DeleteFileCommit, DropColumnCommit, DropSchemaCommit, DropTableCommit,
-    DropViewCommit, InlinedDataAppendCommit, MergeAdjacentCompactionCommit,
-    PartitioningBatchCommit, RenameColumnCommit, RenameTableCommit, Result, RewriteDataFilesCommit,
-    SortedByCommit, StorageError, TableChangeCommit, TableSchema, TruncateTableCommit,
+    CreateTableWithInlinedDataCommit, CreateViewCommit, DeleteFileCommit, DropColumnCommit,
+    DropSchemaCommit, DropTableCommit, DropViewCommit, InlinedDataAppendCommit,
+    MergeAdjacentCompactionCommit, PartitioningBatchCommit, RenameColumnCommit, RenameTableCommit,
+    Result, RewriteDataFilesCommit, SortedByCommit, StorageError, TableChangeCommit, TableSchema,
+    TruncateTableCommit,
 };
 
 pub(crate) enum CommitRequest {
@@ -28,6 +29,7 @@ pub(crate) enum CommitRequest {
     CreateSchema(CreateSchemaCommit),
     CreateTable(CreateTableCommit),
     CreateTableWithFiles(CreateTableWithFilesCommit),
+    CreateTableWithInlinedData(CreateTableWithInlinedDataCommit),
     CreateView(CreateViewCommit),
     DropTable(DropTableCommit),
     RenameTable(RenameTableCommit),
@@ -47,6 +49,7 @@ pub(crate) enum CommitRequest {
     RewriteDataFiles(RewriteDataFilesCommit),
 }
 
+#[cfg(feature = "quack")]
 pub(crate) struct CommitAbortContext {
     pub(crate) label: &'static str,
     pub(crate) operation: Option<&'static str>,
@@ -113,6 +116,20 @@ impl CommitRequest {
                         ));
                     }
                 }
+            }
+            Self::CreateTableWithInlinedData(create) => {
+                if create.rows_inserted <= 0 {
+                    return Err(StorageError::Backend(
+                        "DuckLake CREATE TABLE AS inlined commit received no rows".into(),
+                    ));
+                }
+                validate_create_table_input(&create.create)?;
+                crate::validate_inlined_append_rows(
+                    create.rows_inserted,
+                    &create.batches,
+                    None,
+                    "DuckLake CREATE TABLE AS inlined commit",
+                )?;
             }
             Self::CreateView(create) => {
                 if create.schema_name.trim().is_empty() {
@@ -240,6 +257,7 @@ impl CommitRequest {
         Ok(())
     }
 
+    #[cfg(feature = "quack")]
     pub(crate) fn abort_context(&self) -> CommitAbortContext {
         match self {
             Self::AppendFiles(files) => CommitAbortContext {
@@ -274,6 +292,11 @@ impl CommitRequest {
             },
             Self::CreateTableWithFiles(create) => CommitAbortContext {
                 label: "Quack create-table-as commit",
+                operation: Some("create-table-as"),
+                expected_snapshot: Some(create.expected_snapshot),
+            },
+            Self::CreateTableWithInlinedData(create) => CommitAbortContext {
+                label: "Quack create-table-as inlined commit",
                 operation: Some("create-table-as"),
                 expected_snapshot: Some(create.expected_snapshot),
             },
@@ -487,6 +510,9 @@ where
         CommitRequest::CreateTableWithFiles(create) => {
             crate::commit::commit_create_table_with_files_sync(ops, tx, create)
         }
+        CommitRequest::CreateTableWithInlinedData(create) => {
+            crate::commit::commit_create_table_with_inlined_data_sync(ops, tx, create)
+        }
         CommitRequest::CreateView(create) => {
             crate::commit::commit_create_view_sync(ops, tx, create)
         }
@@ -569,6 +595,9 @@ where
         }
         CommitRequest::CreateTableWithFiles(create) => {
             crate::commit::commit_create_table_with_files_async(ops, tx, create).await
+        }
+        CommitRequest::CreateTableWithInlinedData(create) => {
+            crate::commit::commit_create_table_with_inlined_data_async(ops, tx, create).await
         }
         CommitRequest::CreateView(create) => {
             crate::commit::commit_create_view_async(ops, tx, create).await

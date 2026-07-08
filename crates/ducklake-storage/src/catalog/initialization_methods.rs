@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use ducklake_catalog::CatalogMetadata;
+#[cfg(any(feature = "postgres", feature = "quack"))]
 use std::future::Future;
 
 use crate::{
@@ -97,6 +98,7 @@ impl CatalogInitializationRequest {
         }
     }
 
+    #[cfg(any(feature = "postgres", feature = "quack"))]
     pub(crate) async fn execute_async<
         Exists,
         ExistsFuture,

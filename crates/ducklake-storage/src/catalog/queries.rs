@@ -1,3 +1,8 @@
+#![allow(dead_code)]
+// Catalog query descriptors are shared across backend feature profiles. Narrow
+// builds intentionally compile renderers/helpers whose consumers live behind
+// other backend features.
+
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 

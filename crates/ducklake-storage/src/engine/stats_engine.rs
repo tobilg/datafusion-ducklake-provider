@@ -1,4 +1,7 @@
-use std::{collections::HashMap, future::Future};
+use std::collections::HashMap;
+
+#[cfg(any(feature = "postgres", feature = "quack"))]
+use std::future::Future;
 
 use ducklake_catalog::{
     ColumnId, DuckLakeType, FileColumnStats, FileVariantStats, SnapshotId, TableColumnStats,
@@ -90,7 +93,7 @@ where
     Ok(())
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", test))]
 pub(crate) fn insert_table_stats_from_active_files_sync<QueryActiveStats, Execute>(
     table_id: TableId,
     mut query_active_stats: QueryActiveStats,
@@ -114,7 +117,7 @@ where
     Ok(())
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", test))]
 pub(crate) fn recompute_table_column_stats_from_active_files_sync<
     Exists,
     Execute,
@@ -185,14 +188,14 @@ where
     Ok(())
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", test))]
 fn active_data_file_count(count: i64) -> Result<usize> {
     usize::try_from(count).map_err(|_| {
         crate::StorageError::Backend("DuckLake active data file count is out of range".into())
     })
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", test))]
 fn file_column_stats_by_column(
     rows: impl IntoIterator<Item = FileColumnStats>,
 ) -> HashMap<ColumnId, Vec<FileColumnStats>> {
@@ -203,7 +206,7 @@ fn file_column_stats_by_column(
     by_column
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", test))]
 fn file_variant_stats_by_column(
     rows: impl IntoIterator<Item = FileVariantStats>,
 ) -> HashMap<ColumnId, Vec<FileVariantStats>> {
@@ -214,7 +217,7 @@ fn file_variant_stats_by_column(
     by_column
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "duckdb", test))]
 pub(crate) fn next_row_id_for_append_from_table_stats_sync_query<RunQuery>(
     mut query_optional_i64: RunQuery,
     table_id: TableId,
@@ -229,7 +232,7 @@ where
     query_optional_i64(crate::catalog_queries::coalesced_next_row_id_from_table_stats(table_id))
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", test))]
 pub(crate) fn next_row_id_for_append_with_data_file_fallback_sync_query<RunQuery>(
     mut query_optional_i64: RunQuery,
     table_id: TableId,
@@ -371,7 +374,7 @@ pub(crate) fn table_column_stats_for_append(
     )
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", test))]
 pub(crate) fn table_column_stats_from_active_files(
     table_id: TableId,
     column_types: &HashMap<ColumnId, DuckLakeType>,

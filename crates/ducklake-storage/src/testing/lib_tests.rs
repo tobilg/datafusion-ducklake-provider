@@ -5,7 +5,9 @@ use super::*;
     feature = "postgres",
     feature = "quack"
 ))]
-use arrow::array::{BinaryArray, FixedSizeBinaryArray, StructArray};
+use arrow::array::{
+    ArrayRef, BinaryArray, FixedSizeBinaryArray, Int32Array, StringArray, StructArray,
+};
 #[cfg(any(
     feature = "sqlite",
     feature = "duckdb",
@@ -221,6 +223,25 @@ fn one_row_batch() -> RecordBatch {
             std::sync::Arc::new(arrow::array::Int64Array::from(vec![1_i64]))
                 as arrow::array::ArrayRef,
         ],
+    )
+    .unwrap()
+}
+
+#[cfg(any(
+    feature = "sqlite",
+    feature = "duckdb",
+    feature = "postgres",
+    feature = "quack"
+))]
+fn three_row_int32_batch(name: &str) -> RecordBatch {
+    let schema = std::sync::Arc::new(arrow_schema::Schema::new(vec![Field::new(
+        name,
+        DataType::Int32,
+        true,
+    )]));
+    RecordBatch::try_new(
+        schema,
+        vec![std::sync::Arc::new(Int32Array::from(vec![1_i32, 2, 3])) as ArrayRef],
     )
     .unwrap()
 }
@@ -1784,6 +1805,91 @@ fn catalog_object_plans_allocate_ids_and_snapshot_changes() {
     feature = "quack"
 ))]
 #[test]
+fn create_table_with_inlined_data_plan_allocates_snapshot_without_file_id() {
+    let create = CreateTableWithInlinedDataCommit {
+        create: CreateTableCommit {
+            schema_name: "analytics".into(),
+            table_name: "numbers".into(),
+            columns: vec![test_create_table_column(1, "value")],
+            commit_message: "ctas inline".into(),
+        },
+        table_id: TableId(40),
+        expected_snapshot: SnapshotId(7),
+        batches: vec![three_row_int32_batch("value")],
+        rows_inserted: 3,
+    };
+
+    let plan =
+        plan_create_table_with_inlined_data_commit(&create, test_catalog_snapshot_ids(), true)
+            .unwrap();
+
+    assert_eq!(plan.catalog.new_snapshot, 8);
+    assert_eq!(plan.catalog.new_schema_version, 4);
+    assert_eq!(plan.catalog.allocated_catalog_id, Some(40));
+    assert_eq!(plan.catalog.next_catalog_id, 41);
+    assert_eq!(plan.catalog.next_file_id, 90);
+    assert_eq!(
+        plan.catalog.changes_made,
+        "created_table:\"analytics\".\"numbers\""
+    );
+    assert_eq!(plan.catalog.commit_message, "ctas inline");
+    assert_eq!(plan.total_record_count, 3);
+}
+
+#[cfg(any(
+    feature = "sqlite",
+    feature = "duckdb",
+    feature = "postgres",
+    feature = "quack"
+))]
+#[test]
+fn create_table_with_inlined_data_plan_rejects_conflicts_and_missing_registry() {
+    let create = CreateTableWithInlinedDataCommit {
+        create: CreateTableCommit {
+            schema_name: "analytics".into(),
+            table_name: "numbers".into(),
+            columns: vec![test_create_table_column(1, "value")],
+            commit_message: "ctas inline".into(),
+        },
+        table_id: TableId(40),
+        expected_snapshot: SnapshotId(7),
+        batches: vec![three_row_int32_batch("value")],
+        rows_inserted: 3,
+    };
+
+    let mut moved = test_catalog_snapshot_ids();
+    moved.snapshot_id = 8;
+    assert!(matches!(
+        plan_create_table_with_inlined_data_commit(&create, moved, true),
+        Err(StorageError::Conflict {
+            operation,
+            expected_snapshot: 7,
+            found_snapshot: 8,
+        }) if operation == "create-table-as"
+    ));
+
+    let mut wrong_table = create.clone();
+    wrong_table.table_id = TableId(41);
+    assert!(matches!(
+        plan_create_table_with_inlined_data_commit(&wrong_table, test_catalog_snapshot_ids(), true),
+        Err(StorageError::Backend(message))
+            if message == "DuckLake CREATE TABLE AS expected table id 40, found 41"
+    ));
+
+    assert!(matches!(
+        plan_create_table_with_inlined_data_commit(&create, test_catalog_snapshot_ids(), false),
+        Err(StorageError::Backend(message))
+            if message == "DuckLake CREATE TABLE AS inlined commit requires ducklake_inlined_data_tables"
+    ));
+}
+
+#[cfg(any(
+    feature = "sqlite",
+    feature = "duckdb",
+    feature = "postgres",
+    feature = "quack"
+))]
+#[test]
 fn catalog_object_plans_drop_and_rename_without_allocating_ids() {
     let drop_table = plan_drop_table_catalog_mutation(
         &DropTableCommit {
@@ -2165,6 +2271,98 @@ fn nested_inlined_binary_and_uuid_literals_decode() {
             0x00, 0x00
         ]
     );
+}
+
+#[test]
+#[cfg(any(
+    feature = "sqlite",
+    feature = "duckdb",
+    feature = "postgres",
+    feature = "quack"
+))]
+fn nested_inlined_column_types_follow_backend_storage_model() {
+    let field = test_schema_field(
+        1,
+        "payload",
+        "struct",
+        DuckLakeType::Struct,
+        vec![
+            test_schema_field(2, "a", "integer", DuckLakeType::Int32, vec![]),
+            test_schema_field(3, "b", "varchar", DuckLakeType::Varchar, vec![]),
+        ],
+    );
+
+    assert_eq!(
+        inlined_column_type(&field, InlinedSqlDialect::Sqlite).unwrap(),
+        "VARCHAR"
+    );
+    assert_eq!(
+        inlined_column_type(&field, InlinedSqlDialect::Postgres).unwrap(),
+        "VARCHAR"
+    );
+    assert_eq!(
+        inlined_column_type(&field, InlinedSqlDialect::DuckDbFile).unwrap(),
+        "STRUCT(\"a\" INTEGER, \"b\" VARCHAR)"
+    );
+    assert_eq!(
+        inlined_column_type(&field, InlinedSqlDialect::Quack).unwrap(),
+        "STRUCT(\"a\" INTEGER, \"b\" VARCHAR)"
+    );
+}
+
+#[test]
+#[cfg(any(
+    feature = "sqlite",
+    feature = "duckdb",
+    feature = "postgres",
+    feature = "quack"
+))]
+fn renders_arrow_struct_as_duckdb_inlined_literal() {
+    let field = test_schema_field(
+        1,
+        "payload",
+        "struct",
+        DuckLakeType::Struct,
+        vec![
+            test_schema_field(2, "a", "integer", DuckLakeType::Int32, vec![]),
+            test_schema_field(3, "b", "varchar", DuckLakeType::Varchar, vec![]),
+        ],
+    );
+    let array = StructArray::from(vec![
+        (
+            std::sync::Arc::new(Field::new("a", DataType::Int32, true)),
+            std::sync::Arc::new(Int32Array::from(vec![Some(42)])) as ArrayRef,
+        ),
+        (
+            std::sync::Arc::new(Field::new("b", DataType::Utf8, true)),
+            std::sync::Arc::new(StringArray::from(vec![Some("forty-two")])) as ArrayRef,
+        ),
+    ]);
+
+    let literal = inlined_duckdb_literal_value(
+        &field,
+        &array,
+        0,
+        "test",
+        InlinedIntervalFormat::PreserveNanoseconds,
+    )
+    .unwrap();
+    assert_eq!(literal, "{'a': 42, 'b': 'forty-two'}");
+
+    let decoded = inlined_nested_values_to_array(&field, vec![Some(literal)]).unwrap();
+    let decoded = decoded.as_any().downcast_ref::<StructArray>().unwrap();
+    let values = decoded
+        .column(0)
+        .as_any()
+        .downcast_ref::<Int32Array>()
+        .unwrap();
+    let labels = decoded
+        .column(1)
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .unwrap();
+    assert_eq!(values.value(0), 42);
+    assert_eq!(labels.value(0), "forty-two");
 }
 
 #[test]

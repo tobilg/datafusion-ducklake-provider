@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 
 use crate::Result;
+#[cfg(any(feature = "postgres", feature = "quack"))]
 use crate::catalog_queries::{CatalogParam, CatalogQuery};
 use crate::embedded_reads::ReadQuery;
 use crate::embedded_rows::EmbeddedRow;
@@ -13,6 +14,7 @@ pub(crate) enum ReadQueryRender {
     Quack,
 }
 
+#[cfg(any(feature = "postgres", feature = "quack"))]
 pub(crate) enum CatalogQueryRender {
     #[cfg(feature = "postgres")]
     Postgres,
@@ -71,6 +73,7 @@ pub(crate) trait AsyncReadQueryExecutor {
     }
 }
 
+#[cfg(any(feature = "postgres", feature = "quack"))]
 #[async_trait]
 pub(crate) trait AsyncCatalogQueryExecutor {
     fn catalog_query_render(&self) -> CatalogQueryRender;

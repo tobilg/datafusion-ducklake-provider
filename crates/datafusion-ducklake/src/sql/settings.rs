@@ -2,6 +2,7 @@ enum DuckLakeSqlAction {
     SetConfig(String),
     ResetTargetFileSize,
     ResetMaxRetryCount,
+    ResetDefaultDataInliningRowLimit,
     Delegate,
 }
 
@@ -108,6 +109,29 @@ fn ducklake_setting_sql_action(statement: &DFStatement) -> Result<DuckLakeSqlAct
                     values[0]
                 )))
             }
+            SQLStatement::Set(Set::SingleAssignment {
+                hivevar,
+                variable,
+                values,
+                ..
+            }) if is_ducklake_default_data_inlining_row_limit_name(variable) => {
+                if *hivevar {
+                    return Err(DataFusionError::NotImplemented(
+                        "SET HIVEVAR ducklake_default_data_inlining_row_limit is not supported"
+                            .into(),
+                    ));
+                }
+                if values.len() != 1 {
+                    return Err(DataFusionError::Plan(
+                        "SET ducklake_default_data_inlining_row_limit only supports single value assignment"
+                            .into(),
+                    ));
+                }
+                Ok(DuckLakeSqlAction::SetConfig(format!(
+                    "SET ducklake.default_data_inlining_row_limit = {}",
+                    values[0]
+                )))
+            }
             _ => Ok(DuckLakeSqlAction::Delegate),
         },
         DFStatement::Reset(ResetStatement::Variable(variable))
@@ -119,6 +143,11 @@ fn ducklake_setting_sql_action(statement: &DFStatement) -> Result<DuckLakeSqlAct
             if is_ducklake_max_retry_count_name(variable) =>
         {
             Ok(DuckLakeSqlAction::ResetMaxRetryCount)
+        }
+        DFStatement::Reset(ResetStatement::Variable(variable))
+            if is_ducklake_default_data_inlining_row_limit_name(variable) =>
+        {
+            Ok(DuckLakeSqlAction::ResetDefaultDataInliningRowLimit)
         }
         _ => Ok(DuckLakeSqlAction::Delegate),
     }
@@ -157,6 +186,26 @@ fn is_ducklake_max_retry_count_name(name: &ObjectName) -> bool {
         [name] => name.eq_ignore_ascii_case("ducklake_max_retry_count"),
         [prefix, name] => {
             prefix.eq_ignore_ascii_case("ducklake") && name.eq_ignore_ascii_case("max_retry_count")
+        }
+        _ => false,
+    }
+}
+
+fn is_ducklake_default_data_inlining_row_limit_name(name: &ObjectName) -> bool {
+    let Some(parts) = name
+        .0
+        .iter()
+        .map(|part| part.as_ident().map(|ident| ident.value.as_str()))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
+
+    match parts.as_slice() {
+        [name] => name.eq_ignore_ascii_case("ducklake_default_data_inlining_row_limit"),
+        [prefix, name] => {
+            prefix.eq_ignore_ascii_case("ducklake")
+                && name.eq_ignore_ascii_case("default_data_inlining_row_limit")
         }
         _ => false,
     }

@@ -24,15 +24,16 @@ if [[ "${DUCKLAKE_PUBLISH_ALLOW_DIRTY:-}" == "1" ]]; then
   package_args+=(--allow-dirty)
 fi
 
-for package in ducklake-storage datafusion-ducklake-provider; do
+for package in ducklake-storage datafusion-ducklake-provider datafusion-ducklake-cli; do
   cargo package -p "$package" "${package_args[@]}" --list >/dev/null
   echo "staged publish package layout check passed for $package"
 done
 
 cat <<'MSG'
-ducklake-storage and datafusion-ducklake-provider package archives are checked with
---no-verify here because their dependency crates must be published to the target
-registry before `cargo publish --dry-run` can verify them without path
-dependencies. Run the full dry-run for those crates in the staged publish job
-after publishing ducklake-catalog, then ducklake-storage.
+ducklake-storage, datafusion-ducklake-provider, and datafusion-ducklake-cli
+package archives are checked with --no-verify here because their dependency
+crates must be published to the target registry before `cargo publish --dry-run`
+can verify them without path dependencies. Run the full dry-run for those crates
+in the staged publish job after publishing their lower-level workspace
+dependencies.
 MSG

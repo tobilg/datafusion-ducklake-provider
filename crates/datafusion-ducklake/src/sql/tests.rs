@@ -89,6 +89,55 @@ fn ducklake_max_retry_count_defaults_and_resets_to_duckdb_default() {
 }
 
 #[test]
+fn ducklake_default_data_inlining_row_limit_defaults_and_resets_to_duckdb_default() {
+    let ctx = SessionContext::new();
+    register_ducklake_config_options(&ctx);
+
+    assert_eq!(
+        ctx.state_ref()
+            .read()
+            .config()
+            .options()
+            .extensions
+            .get::<DuckLakeConfig>()
+            .unwrap()
+            .default_data_inlining_row_limit(),
+        crate::config::DUCKLAKE_DEFAULT_DATA_INLINING_ROW_LIMIT
+    );
+
+    ctx.state_ref()
+        .write()
+        .config_mut()
+        .options_mut()
+        .set("ducklake.default_data_inlining_row_limit", "3")
+        .unwrap();
+    assert_eq!(
+        ctx.state_ref()
+            .read()
+            .config()
+            .options()
+            .extensions
+            .get::<DuckLakeConfig>()
+            .unwrap()
+            .default_data_inlining_row_limit(),
+        3
+    );
+
+    reset_ducklake_default_data_inlining_row_limit(&ctx).unwrap();
+    assert_eq!(
+        ctx.state_ref()
+            .read()
+            .config()
+            .options()
+            .extensions
+            .get::<DuckLakeConfig>()
+            .unwrap()
+            .default_data_inlining_row_limit(),
+        crate::config::DUCKLAKE_DEFAULT_DATA_INLINING_ROW_LIMIT
+    );
+}
+
+#[test]
 fn ducklake_contain_paths_defaults_off_and_toggles() {
     let ctx = SessionContext::new();
     register_ducklake_config_options(&ctx);

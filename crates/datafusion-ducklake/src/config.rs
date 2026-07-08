@@ -18,6 +18,7 @@ pub use crate::sql::ducklake_sql;
 
 pub const DUCKLAKE_CONFIG_PREFIX: &str = "ducklake";
 pub const DUCKLAKE_DEFAULT_MAX_RETRY_COUNT: usize = 10;
+pub const DUCKLAKE_DEFAULT_DATA_INLINING_ROW_LIMIT: usize = 10;
 
 #[derive(Debug, Clone)]
 pub struct DuckLakeConfig {
@@ -32,6 +33,12 @@ pub struct DuckLakeConfig {
     /// This is the DataFusion-native equivalent of DuckDB's
     /// `ducklake_max_retry_count` setting.
     pub max_retry_count: usize,
+    /// Session-scoped default for DuckLake data inlining when no persisted
+    /// `data_inlining_row_limit` metadata option exists.
+    ///
+    /// This is the DataFusion-native equivalent of DuckDB's
+    /// `ducklake_default_data_inlining_row_limit` setting.
+    pub default_data_inlining_row_limit: usize,
     /// Session-scoped opt-in path-containment guard.
     ///
     /// When enabled, every catalog-supplied file path resolved for read, write,
@@ -73,6 +80,7 @@ impl Default for DuckLakeConfig {
         Self {
             target_file_size: None,
             max_retry_count: DUCKLAKE_DEFAULT_MAX_RETRY_COUNT,
+            default_data_inlining_row_limit: DUCKLAKE_DEFAULT_DATA_INLINING_ROW_LIMIT,
             contain_paths: false,
             #[cfg(any(
                 feature = "sqlite",
@@ -99,6 +107,10 @@ impl DuckLakeConfig {
         self.max_retry_count
     }
 
+    pub fn default_data_inlining_row_limit(&self) -> usize {
+        self.default_data_inlining_row_limit
+    }
+
     pub fn contain_paths(&self) -> bool {
         self.contain_paths
     }
@@ -109,6 +121,10 @@ impl DuckLakeConfig {
 
     pub fn reset_max_retry_count(&mut self) {
         self.max_retry_count = DUCKLAKE_DEFAULT_MAX_RETRY_COUNT;
+    }
+
+    pub fn reset_default_data_inlining_row_limit(&mut self) {
+        self.default_data_inlining_row_limit = DUCKLAKE_DEFAULT_DATA_INLINING_ROW_LIMIT;
     }
 
     pub fn reset_contain_paths(&mut self) {
@@ -154,6 +170,13 @@ impl ExtensionOptions for DuckLakeConfig {
                 self.max_retry_count = parse_max_retry_count(value, "ducklake.max_retry_count")?;
                 Ok(())
             }
+            "default_data_inlining_row_limit" => {
+                self.default_data_inlining_row_limit = parse_nonnegative_usize_option(
+                    value,
+                    "ducklake.default_data_inlining_row_limit",
+                )?;
+                Ok(())
+            }
             "contain_paths" => {
                 self.contain_paths = parse_bool_option(value, "ducklake.contain_paths")?;
                 Ok(())
@@ -175,6 +198,11 @@ impl ExtensionOptions for DuckLakeConfig {
                 key: "max_retry_count".to_string(),
                 value: Some(self.max_retry_count.to_string()),
                 description: "Session-scoped maximum number of DuckLake commit retries",
+            },
+            ConfigEntry {
+                key: "default_data_inlining_row_limit".to_string(),
+                value: Some(self.default_data_inlining_row_limit.to_string()),
+                description: "Session-scoped DuckLake data inlining row limit fallback",
             },
             ConfigEntry {
                 key: "contain_paths".to_string(),
@@ -246,6 +274,23 @@ pub fn reset_ducklake_max_retry_count(ctx: &SessionContext) -> Result<()> {
     Ok(())
 }
 
+pub fn reset_ducklake_default_data_inlining_row_limit(ctx: &SessionContext) -> Result<()> {
+    let state_ref = ctx.state_ref();
+    let mut state = state_ref.write();
+    let Some(config) = state
+        .config_mut()
+        .options_mut()
+        .extensions
+        .get_mut::<DuckLakeConfig>()
+    else {
+        return Err(DataFusionError::Configuration(
+            "DuckLake config options are not registered".into(),
+        ));
+    };
+    config.reset_default_data_inlining_row_limit();
+    Ok(())
+}
+
 pub fn session_config_with_ducklake_options(mut config: SessionConfig) -> SessionConfig {
     if config
         .options()
@@ -262,6 +307,10 @@ pub fn session_config_with_ducklake_options(mut config: SessionConfig) -> Sessio
 }
 
 fn parse_max_retry_count(value: &str, option_name: &str) -> Result<usize> {
+    parse_nonnegative_usize_option(value, option_name)
+}
+
+fn parse_nonnegative_usize_option(value: &str, option_name: &str) -> Result<usize> {
     let value = value.trim();
     if value.is_empty() {
         return Err(DataFusionError::Configuration(format!(
@@ -270,7 +319,7 @@ fn parse_max_retry_count(value: &str, option_name: &str) -> Result<usize> {
     }
     value.parse::<usize>().map_err(|err| {
         DataFusionError::Configuration(format!(
-            "DuckLake config option {option_name} has invalid retry count {value:?}: {err}"
+            "DuckLake config option {option_name} has invalid non-negative integer {value:?}: {err}"
         ))
     })
 }

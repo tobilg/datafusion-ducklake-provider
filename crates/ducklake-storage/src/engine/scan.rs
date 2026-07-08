@@ -664,7 +664,9 @@ pub async fn list_tags<B: CatalogBackend + ?Sized>(
 
 fn ducklake_option_description(option_name: &str) -> Option<&'static str> {
     match option_name.to_ascii_lowercase().as_str() {
-        "data_inlining_row_limit" => Some("Maximum amount of rows to inline in a single insert"),
+        "data_inlining_row_limit" => {
+            Some("Maximum amount of rows to inline in a single append operation")
+        }
         "parquet_compression" => Some(
             "Compression algorithm for Parquet files (uncompressed, snappy, gzip, zstd, brotli, lz4, lz4_raw)",
         ),

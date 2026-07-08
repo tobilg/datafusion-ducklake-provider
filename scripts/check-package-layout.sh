@@ -16,6 +16,7 @@ packages=(
   ducklake-catalog
   ducklake-storage
   datafusion-ducklake-provider
+  datafusion-ducklake-cli
 )
 
 package_args=(--no-verify)
@@ -42,3 +43,12 @@ echo "Postgres example check passed for datafusion-ducklake-provider"
 
 cargo check -p datafusion-ducklake-provider --no-default-features --features quack --examples
 echo "Quack example check passed for datafusion-ducklake-provider"
+
+cargo check -p datafusion-ducklake-cli --no-default-features
+echo "empty-feature check passed for datafusion-ducklake-cli"
+
+cargo check -p datafusion-ducklake-cli --no-default-features --features sqlite,object-store-s3
+echo "S3/object-store check passed for datafusion-ducklake-cli"
+
+cargo check -p datafusion-ducklake-cli --no-default-features --features remote
+echo "remote-backend check passed for datafusion-ducklake-cli"

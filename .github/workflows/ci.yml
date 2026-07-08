@@ -195,6 +195,7 @@ jobs:
         run: |
           cargo clippy -p ducklake-storage --no-default-features --all-targets -- -D warnings
           cargo clippy -p datafusion-ducklake-provider --no-default-features --all-targets -- -D warnings
+          cargo clippy -p datafusion-ducklake-cli --no-default-features --all-targets -- -D warnings
       - name: Clippy all backends (library + tests)
         # Lints every backend AND all test/example targets with all features on.
         # With all backends live there is no cross-feature dead code, so only
@@ -211,7 +212,7 @@ jobs:
             -A clippy::too_many_arguments \
             -A clippy::large_enum_variant
       - name: Check remote-only feature set
-        run: cargo check --workspace --no-default-features --features ducklake-storage/postgres,ducklake-storage/quack,datafusion-ducklake-provider/postgres,datafusion-ducklake-provider/quack
+        run: cargo check --workspace --no-default-features --features ducklake-storage/postgres,ducklake-storage/quack,datafusion-ducklake-provider/postgres,datafusion-ducklake-provider/quack,datafusion-ducklake-cli/postgres,datafusion-ducklake-cli/quack
       - name: Check remote-only native dependencies
         run: scripts/check-remote-native-deps.sh
       - name: Install cargo-hack
@@ -220,11 +221,15 @@ jobs:
         run: cargo hack --package ducklake-storage --feature-powerset --exclude-features duckdb,embedded check
       - name: Check datafusion-ducklake-provider non-embedded feature powerset
         run: cargo hack --package datafusion-ducklake-provider --feature-powerset --exclude-features duckdb,embedded check
+      - name: Check datafusion-ducklake-cli non-embedded feature powerset
+        run: cargo hack --package datafusion-ducklake-cli --feature-powerset --exclude-features duckdb,embedded,all-backends check
       - name: Check targeted embedded feature sets
         run: |
           cargo check -p ducklake-storage --no-default-features --features embedded
           cargo check -p datafusion-ducklake-provider --no-default-features --features embedded
           cargo check -p datafusion-ducklake-provider --no-default-features --features duckdb
+          cargo check -p datafusion-ducklake-cli --no-default-features --features embedded
+          cargo check -p datafusion-ducklake-cli --no-default-features --features all-backends
 
   docs-examples:
     runs-on: ubuntu-latest
@@ -314,7 +319,7 @@ jobs:
           import sys
 
           expected = os.environ["GITHUB_REF_NAME"][1:]
-          crates = ["ducklake-catalog", "ducklake-storage", "datafusion-ducklake-provider"]
+          crates = ["ducklake-catalog", "ducklake-storage", "datafusion-ducklake-provider", "datafusion-ducklake-cli"]
           with open("target/release-metadata.json", encoding="utf-8") as fh:
               metadata = json.load(fh)
           versions = {
@@ -387,3 +392,5 @@ jobs:
           publish_if_missing ducklake-storage
           wait_for_crate ducklake-storage
           publish_if_missing datafusion-ducklake-provider
+          wait_for_crate datafusion-ducklake-provider
+          publish_if_missing datafusion-ducklake-cli

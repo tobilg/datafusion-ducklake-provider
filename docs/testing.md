@@ -270,7 +270,7 @@ GitHub Actions runs the same scripts used locally, split into independent jobs:
 | `feature-powerset` | Empty feature builds, remote-only build, native-dependency guard, `cargo hack` powersets, and targeted embedded feature checks. |
 | `docs-examples` | Package-layout and publish dry-run checks. |
 | `compatibility` | Depends on all other jobs, downloads their artifacts, validates artifacts exist, then runs `scripts/test-coverage-only.sh --jobs 1` with the 90% oracle threshold. |
-| `publish-crates` | Runs only for `v*` tags after `compatibility`; verifies the tag version matches all crate versions and publishes `ducklake-catalog`, `ducklake-storage`, then `datafusion-ducklake-provider` to crates.io. |
+| `publish-crates` | Runs only for `v*` tags after `compatibility`; verifies the tag version matches all crate versions and publishes `ducklake-catalog`, `ducklake-storage`, `datafusion-ducklake-provider`, then `datafusion-ducklake-cli` to crates.io. |
 
 CI uploads `target/ducklake-test-logs/` and
 `target/ducklake-test-timings/` from each test job. The final compatibility job

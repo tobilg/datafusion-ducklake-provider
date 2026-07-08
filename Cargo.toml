@@ -4,6 +4,7 @@ members = [
     "crates/ducklake-catalog",
     "crates/ducklake-storage",
     "crates/datafusion-ducklake",
+    "crates/datafusion-ducklake-cli",
 ]
 
 [workspace.package]
@@ -18,6 +19,7 @@ arrow-schema = "58.3.0"
 async-trait = "0.1.89"
 bytes = "1.12.0"
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }
+clap = { version = "4.6.1", features = ["derive"] }
 datafusion = "54.0.0"
 datafusion-datasource = "54.0.0"
 datafusion-sqllogictest = "54.0.0"
@@ -29,6 +31,7 @@ parquet = "58.3.0"
 reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls"] }
 roaring = "0.11.4"
 rusqlite = { version = "0.40.1", features = ["bundled"] }
+rustyline = "17"
 serde_json = "1.0.150"
 sqllogictest = "0.29.1"
 sqlparser = { version = "0.62.0", features = ["visitor"] }

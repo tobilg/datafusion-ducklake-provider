@@ -140,6 +140,7 @@ enum QuackServerSideCommitKind {
     AppendInlinedData,
     DeleteFiles,
     TableChanges,
+    CreateTableWithInlinedData,
     TruncateTable,
     MergeAdjacentCompaction,
     RewriteDataFiles,
@@ -154,6 +155,9 @@ impl QuackServerSideCommitKind {
             }
             crate::commit_engine::CommitRequest::DeleteFiles(_) => Some(Self::DeleteFiles),
             crate::commit_engine::CommitRequest::TableChanges(_) => Some(Self::TableChanges),
+            crate::commit_engine::CommitRequest::CreateTableWithInlinedData(_) => {
+                Some(Self::CreateTableWithInlinedData)
+            }
             crate::commit_engine::CommitRequest::TruncateTable(_) => Some(Self::TruncateTable),
             crate::commit_engine::CommitRequest::MergeAdjacentCompaction(_) => {
                 Some(Self::MergeAdjacentCompaction)
@@ -189,6 +193,7 @@ impl fmt::Display for QuackServerSideCommitKind {
             Self::AppendInlinedData => f.write_str("inlined append commits"),
             Self::DeleteFiles => f.write_str("delete-file commits"),
             Self::TableChanges => f.write_str("table-change commits"),
+            Self::CreateTableWithInlinedData => f.write_str("create-table-as inlined-data commits"),
             Self::TruncateTable => f.write_str("truncate commits"),
             Self::MergeAdjacentCompaction => f.write_str("merge-adjacent compaction commits"),
             Self::RewriteDataFiles => f.write_str("rewrite-data-files commits"),
@@ -448,6 +453,15 @@ impl QuackCatalog {
             }
             crate::commit_engine::CommitRequest::TableChanges(changes) => {
                 self.try_run_server_side_table_changes(changes).await
+            }
+            crate::commit_engine::CommitRequest::CreateTableWithInlinedData(_) => {
+                if self.commit_mode.requires_server_side() {
+                    return Err(StorageError::Backend(format!(
+                        "DuckLake Quack commit mode {} requires server-side ducklake_commit for {kind}, but ducklake_commit does not stage CREATE TABLE schema/table metadata for inlined CTAS",
+                        self.commit_mode
+                    )));
+                }
+                Ok(None)
             }
             _ => {
                 if self.commit_mode.requires_server_side() {
@@ -1587,6 +1601,18 @@ impl AsyncCatalogQueryExecutor for &QuackCatalog {
 }
 
 fn quack_inlined_sql_value(field: &SchemaField, array: &dyn Array, row: usize) -> Result<String> {
+    if matches!(
+        field.ducklake_type,
+        DuckLakeType::Struct | DuckLakeType::List | DuckLakeType::Map
+    ) {
+        return crate::inlined_values::inlined_duckdb_literal_value(
+            field,
+            array,
+            row,
+            "Quack inlined append",
+            crate::inlined_values::InlinedIntervalFormat::MicrosecondsOnly("Quack"),
+        );
+    }
     crate::inlined_values::encode_inlined_scalar_value(
         field,
         array,

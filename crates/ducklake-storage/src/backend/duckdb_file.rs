@@ -419,6 +419,24 @@ fn duckdb_inlined_insert_placeholder(field: &SchemaField) -> Result<String> {
 }
 
 fn duckdb_inlined_value(field: &SchemaField, array: &dyn Array, row: usize) -> Result<DuckDbValue> {
+    if matches!(
+        field.ducklake_type,
+        ducklake_catalog::DuckLakeType::Struct
+            | ducklake_catalog::DuckLakeType::List
+            | ducklake_catalog::DuckLakeType::Map
+    ) {
+        if array.is_null(row) {
+            return Ok(DuckDbValue::Null);
+        }
+        return crate::inlined_values::inlined_duckdb_literal_value(
+            field,
+            array,
+            row,
+            "DuckDB inlined append",
+            crate::inlined_values::InlinedIntervalFormat::MicrosecondsOnly("DuckDB"),
+        )
+        .map(DuckDbValue::Text);
+    }
     crate::inlined_values::encode_inlined_scalar_value(
         field,
         array,

@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use ducklake_catalog::DeleteFileId;
 use ducklake_catalog::{
     ColumnEntry, ColumnId, DeleteFormat, SchemaEntry, SchemaId, SnapshotId, TableEntry, TableId,
-    ViewEntry, ViewId, try_build_schema,
+    Validity, ViewEntry, ViewId, try_build_schema,
 };
 use std::borrow::Cow;
 
@@ -16,20 +16,21 @@ use crate::{
     AppendFilesSnapshotPlan, CatalogSnapshotIds, CleanupMetadataFile, ColumnCloseRequest,
     ColumnDefaultCommit, ColumnNullabilityCommit, ColumnSubtreeCloseRequest, ColumnTypeCommit,
     ColumnTypeTreeCommit, CreateSchemaCommit, CreateTableColumn, CreateTableCommit,
-    CreateTableWithFilesCommit, CreateViewCommit, DeleteFileCommit, DeleteFilesSnapshotPlan,
-    DropColumnCommit, DropColumnFacts, DropSchemaCommit, DropTableCommit, DropViewCommit,
-    FlushedInlinedDataCommit, FlushedInlinedFileDeletionCommit, InlinedDataAppendCommit,
-    InlinedDataDeletionCommit, InlinedFileDeletionCommit, MaintenanceCommitPlan,
-    MergeAdjacentCompactionCommit, MetadataMutationPlan, PartitionColumnCommit,
-    PartitioningBatchCommit, PartitioningTableFacts, PlannedColumnReplacement,
-    PlannedColumnTypeChange, PlannedColumnTypeTreeChange, PlannedColumnTypeTreeRow,
-    RenameColumnCommit, RenameTableCommit, Result, RewriteDataFilesCommit, SortExpressionCommit,
-    SortedByCommit, SortedByCommitPlan, StorageError, TableChangeCommit, TableChangeSnapshotPlan,
-    TableColumnStats, TableSchema, TruncateTableCommit, TruncateTableSnapshotPlan,
-    drop_column_sort_reference_lookup, final_partitioning_changes, plan_add_columns_commit,
-    plan_append_files_commit, plan_column_default_mutation, plan_column_nullability_mutation,
-    plan_column_type_mutation, plan_column_type_tree_mutation, plan_create_schema_catalog_mutation,
-    plan_create_table_catalog_mutation, plan_create_table_with_files_commit,
+    CreateTableWithFilesCommit, CreateTableWithInlinedDataCommit, CreateViewCommit,
+    DeleteFileCommit, DeleteFilesSnapshotPlan, DropColumnCommit, DropColumnFacts, DropSchemaCommit,
+    DropTableCommit, DropViewCommit, FlushedInlinedDataCommit, FlushedInlinedFileDeletionCommit,
+    InlinedDataAppendCommit, InlinedDataDeletionCommit, InlinedFileDeletionCommit,
+    MaintenanceCommitPlan, MergeAdjacentCompactionCommit, MetadataMutationPlan,
+    PartitionColumnCommit, PartitioningBatchCommit, PartitioningTableFacts,
+    PlannedColumnReplacement, PlannedColumnTypeChange, PlannedColumnTypeTreeChange,
+    PlannedColumnTypeTreeRow, RenameColumnCommit, RenameTableCommit, Result,
+    RewriteDataFilesCommit, SortExpressionCommit, SortedByCommit, SortedByCommitPlan, StorageError,
+    TableChangeCommit, TableChangeSnapshotPlan, TableColumnStats, TableSchema, TruncateTableCommit,
+    TruncateTableSnapshotPlan, drop_column_sort_reference_lookup, final_partitioning_changes,
+    plan_add_columns_commit, plan_append_files_commit, plan_column_default_mutation,
+    plan_column_nullability_mutation, plan_column_type_mutation, plan_column_type_tree_mutation,
+    plan_create_schema_catalog_mutation, plan_create_table_catalog_mutation,
+    plan_create_table_with_files_commit, plan_create_table_with_inlined_data_commit,
     plan_create_view_catalog_mutation, plan_delete_files_commit, plan_drop_column_mutation,
     plan_drop_schema_catalog_mutation, plan_drop_table_catalog_mutation,
     plan_drop_view_catalog_mutation, plan_merge_adjacent_compaction_commit,
@@ -256,6 +257,52 @@ fn planned_inlined_append_batch_insert<'a>(
         preserved_row_ids: None,
         row_id_start: plan.row_id_start,
         new_snapshot: plan.new_snapshot,
+    }
+}
+
+fn create_table_schema_from_commit(
+    table_id: TableId,
+    new_snapshot: i64,
+    columns: &[CreateTableColumn],
+) -> Result<TableSchema> {
+    let snapshot = SnapshotId(new_snapshot);
+    let column_entries = columns
+        .iter()
+        .map(|column| ColumnEntry {
+            column_id: column.column_id,
+            validity: Validity {
+                begin: snapshot,
+                end: None,
+            },
+            table_id,
+            column_order: column.column_order,
+            column_name: column.column_name.clone(),
+            column_type: column.column_type.clone(),
+            initial_default: None,
+            default_value: Some("NULL".to_string()),
+            nulls_allowed: column.nulls_allowed,
+            parent_column: column.parent_column,
+            default_value_type: Some("literal".to_string()),
+            default_value_dialect: Some("duckdb".to_string()),
+        })
+        .collect::<Vec<_>>();
+    try_build_schema(&column_entries, snapshot).map_err(StorageError::Catalog)
+}
+
+fn planned_create_table_inlined_batch_insert<'a>(
+    create: &'a CreateTableWithInlinedDataCommit,
+    schema: &'a TableSchema,
+    new_schema_version: i64,
+    new_snapshot: i64,
+) -> PlannedInlinedBatchInsert<'a> {
+    PlannedInlinedBatchInsert {
+        table_id: create.table_id,
+        schema_version: new_schema_version,
+        schema,
+        batches: &create.batches,
+        preserved_row_ids: None,
+        row_id_start: 0,
+        new_snapshot,
     }
 }
 
@@ -5046,6 +5093,68 @@ where
 }
 
 #[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+pub(crate) fn commit_create_table_with_inlined_data_sync<'tx, O>(
+    ops: &O,
+    tx: &O::Tx<'tx>,
+    create: &CreateTableWithInlinedDataCommit,
+) -> Result<SnapshotId>
+where
+    O: SyncCreateTableWithFilesCommitOps,
+{
+    let ids = ops.latest_snapshot_ids(tx)?;
+    let snapshot = SnapshotId(ids.snapshot_id);
+    let schema_entry = create_object_target_schema_sync(
+        ops,
+        tx,
+        &create.create.schema_name,
+        &create.create.table_name,
+        snapshot,
+    )?;
+    let plan = plan_create_table_with_inlined_data_commit(
+        create,
+        catalog_ids(ids),
+        ops.table_exists(tx, "ducklake_inlined_data_tables")?,
+    )?;
+    let table_schema = create_table_schema_from_commit(
+        create.table_id,
+        plan.catalog.new_snapshot,
+        &create.create.columns,
+    )?;
+    ops.validate_inlined_append(
+        create.rows_inserted,
+        &table_schema,
+        &create.batches,
+        None,
+        "DuckLake CREATE TABLE AS inlined commit",
+    )?;
+    let table = planned_table_insert(
+        create.table_id.0,
+        plan.catalog.new_snapshot,
+        schema_entry.schema_id,
+        &create.create,
+    );
+    apply_create_table_sync(ops, tx, &table)?;
+    let batch_insert = planned_create_table_inlined_batch_insert(
+        create,
+        &table_schema,
+        plan.catalog.new_schema_version,
+        plan.catalog.new_snapshot,
+    );
+    insert_planned_inlined_batches_sync(ops, tx, &[batch_insert])?;
+    let snapshot_id =
+        finish_snapshot_commit_sync(ops, tx, catalog_object_snapshot_commit(&plan.catalog))?;
+    let stats =
+        planned_inlined_append_table_stats_update(create.table_id, 0, plan.total_record_count)?;
+    apply_inlined_append_table_stats_sync(
+        ops,
+        tx,
+        ops.table_exists(tx, "ducklake_table_stats")?,
+        stats,
+    )?;
+    Ok(snapshot_id)
+}
+
+#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
 pub(crate) fn commit_create_view_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -6898,6 +7007,72 @@ where
     .await?;
     let stats = planned_create_table_stats_insert(create.table_id, &plan);
     apply_create_table_stats_async(ops, tx, metadata_tables.table_stats, stats).await?;
+    Ok(snapshot_id)
+}
+
+#[cfg(any(feature = "postgres", feature = "quack"))]
+pub(crate) async fn commit_create_table_with_inlined_data_async<O, Tx>(
+    ops: &O,
+    tx: &Tx,
+    create: &CreateTableWithInlinedDataCommit,
+) -> Result<SnapshotId>
+where
+    O: AsyncCreateTableWithFilesCommitOps<Tx> + Sync,
+    Tx: Sync + ?Sized,
+{
+    let ids = ops.latest_snapshot_ids(tx).await?;
+    let snapshot = SnapshotId(ids.snapshot_id);
+    let schema_entry = create_object_target_schema_async(
+        ops,
+        tx,
+        &create.create.schema_name,
+        &create.create.table_name,
+        snapshot,
+    )
+    .await?;
+    let plan = plan_create_table_with_inlined_data_commit(
+        create,
+        catalog_ids(ids),
+        ops.table_exists(tx, "ducklake_inlined_data_tables").await?,
+    )?;
+    let table_schema = create_table_schema_from_commit(
+        create.table_id,
+        plan.catalog.new_snapshot,
+        &create.create.columns,
+    )?;
+    ops.validate_inlined_append(
+        create.rows_inserted,
+        &table_schema,
+        &create.batches,
+        None,
+        "DuckLake CREATE TABLE AS inlined commit",
+    )?;
+    let table = planned_table_insert(
+        create.table_id.0,
+        plan.catalog.new_snapshot,
+        schema_entry.schema_id,
+        &create.create,
+    );
+    apply_create_table_async(ops, tx, &table).await?;
+    let batch_insert = planned_create_table_inlined_batch_insert(
+        create,
+        &table_schema,
+        plan.catalog.new_schema_version,
+        plan.catalog.new_snapshot,
+    );
+    insert_planned_inlined_batches_async(ops, tx, &[batch_insert]).await?;
+    let snapshot_id =
+        finish_snapshot_commit_async(ops, tx, catalog_object_snapshot_commit(&plan.catalog))
+            .await?;
+    let stats =
+        planned_inlined_append_table_stats_update(create.table_id, 0, plan.total_record_count)?;
+    apply_inlined_append_table_stats_async(
+        ops,
+        tx,
+        ops.table_exists(tx, "ducklake_table_stats").await?,
+        stats,
+    )
+    .await?;
     Ok(snapshot_id)
 }
 

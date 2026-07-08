@@ -497,6 +497,33 @@ DELETE FROM lake.main.numbers; -- metadata-only truncate when possible
 Writes create new DuckLake snapshots. For conflict handling, provider writes use
 the session `ducklake.max_retry_count` option.
 
+For the full default matrix covering attach behavior, metadata options,
+maintenance behavior, and write planning, see
+[`docs/sql-reference.md`](sql-reference.md#default-settings-and-behavior).
+
+By default, eligible append operations of up to 10 rows are stored as DuckLake
+inlined-data metadata, matching the DuckDB DuckLake extension. A persisted
+DuckLake `data_inlining_row_limit` option takes precedence; otherwise the
+session `ducklake.default_data_inlining_row_limit` setting is used, falling back
+to `10`. Set `data_inlining_row_limit` to `0` when you want append writes to go
+directly to Parquet data files:
+
+```sql
+CALL ducklake_set_option('lake', 'data_inlining_row_limit', 0);
+```
+
+The limit is per append operation, not a global cap on already committed
+inlined rows. Appends that exceed the configured threshold write Parquet files
+instead. Append-time inlining supports partitioned tables and scalar, struct,
+list, and map inlined-write schemas when the enabled catalog backend supports
+inlined appends. Unsupported schemas use the Parquet path. CTAS currently uses
+the Parquet path even when ordinary appends to the same table would inline.
+Flush inlined rows to Parquet with:
+
+```sql
+CALL ducklake_flush_inlined_data('lake');
+```
+
 Generated columns, primary/unique/foreign-key/check constraints, unsupported
 data-file formats, encrypted files, and unsupported variant writes fail closed.
 
@@ -579,6 +606,7 @@ Then either use DataFusion's dotted keys:
 ```sql
 SET ducklake.target_file_size = '128MB';
 SET ducklake.max_retry_count = 20;
+SET ducklake.default_data_inlining_row_limit = 0;
 ```
 
 or use `ducklake_sql` for DuckDB-style aliases:
@@ -586,9 +614,14 @@ or use `ducklake_sql` for DuckDB-style aliases:
 ```sql
 SET ducklake_target_file_size = '128MB';
 SET ducklake_max_retry_count = 20;
+SET ducklake_default_data_inlining_row_limit = 0;
 RESET ducklake_target_file_size;
 RESET ducklake_max_retry_count;
+RESET ducklake_default_data_inlining_row_limit;
 ```
+
+See [`docs/sql-reference.md`](sql-reference.md#default-settings-and-behavior)
+for the effective defaults and precedence rules.
 
 ## Compile-Checked Examples
 

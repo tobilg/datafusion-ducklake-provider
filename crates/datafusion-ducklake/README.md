@@ -50,6 +50,8 @@ More documentation:
   for DataFusion-native catalog creation and a first query.
 - [User guide](https://github.com/tobilg/datafusion-ducklake/blob/main/docs/user-guide.md)
   for onboarding and usage examples.
+- [DuckLake CLI](https://github.com/tobilg/datafusion-ducklake/blob/main/docs/cli.md)
+  for the interactive and scriptable SQL shell.
 - [SQL reference](https://github.com/tobilg/datafusion-ducklake/blob/main/docs/sql-reference.md)
   for DuckLake-specific SQL commands and compatibility shims.
 - [Architecture](https://github.com/tobilg/datafusion-ducklake/blob/main/docs/architecture.md)

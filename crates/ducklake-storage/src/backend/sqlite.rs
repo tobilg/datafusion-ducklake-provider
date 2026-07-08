@@ -1088,6 +1088,24 @@ impl_embedded_insert_inlined_batches_helper!(
 );
 
 fn sqlite_inlined_value(field: &SchemaField, array: &dyn Array, row: usize) -> Result<Value> {
+    if matches!(
+        field.ducklake_type,
+        ducklake_catalog::DuckLakeType::Struct
+            | ducklake_catalog::DuckLakeType::List
+            | ducklake_catalog::DuckLakeType::Map
+    ) {
+        if array.is_null(row) {
+            return Ok(Value::Null);
+        }
+        return crate::inlined_values::inlined_duckdb_literal_value(
+            field,
+            array,
+            row,
+            "SQLite inlined append",
+            crate::inlined_values::InlinedIntervalFormat::PreserveNanoseconds,
+        )
+        .map(Value::Text);
+    }
     crate::inlined_values::encode_inlined_scalar_value(
         field,
         array,

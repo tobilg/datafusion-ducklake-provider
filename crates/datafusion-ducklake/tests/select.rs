@@ -8726,6 +8726,164 @@ async fn merge_adjacent_files_explicit_table_honors_auto_compact_scope() {
 }
 
 #[tokio::test]
+async fn create_table_as_inlines_rows_with_default_limit_and_flushes() {
+    let fixture = Fixture::new();
+    let ctx = DuckLakeSessionContext::new();
+    let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
+    register_ducklake_catalog(&ctx, "lake", Arc::clone(&backend))
+        .await
+        .unwrap();
+
+    ctx.sql(
+        "CREATE TABLE lake.main.ctas_inline AS \
+         SELECT CAST(i AS INTEGER) AS id FROM range(3) AS t(i)",
+    )
+    .await
+    .unwrap()
+    .collect()
+    .await
+    .unwrap();
+
+    let conn = Connection::open(fixture.catalog_path()).unwrap();
+    let table_id = sqlite_table_id(&conn, "ctas_inline");
+    assert_eq!(sqlite_data_file_count(&conn, table_id), 0);
+    assert_eq!(active_inlined_rows_for_table(&conn, table_id), 3);
+    assert_eq!(sqlite_latest_next_file_id(&conn), 10);
+    drop(conn);
+
+    assert_eq!(
+        ducklake_i32_rows(&ctx, "SELECT id FROM lake.main.ctas_inline ORDER BY id").await,
+        vec![0, 1, 2]
+    );
+
+    let flushed = flush_inlined_data(&ctx.state(), backend.as_ref(), "main", "ctas_inline")
+        .await
+        .expect("CTAS inlined rows should flush to Parquet")
+        .expect("CTAS table should have inlined rows to flush");
+    assert_eq!(flushed.rows_flushed, 3);
+
+    let conn = Connection::open(fixture.catalog_path()).unwrap();
+    assert_eq!(active_inlined_rows_for_table(&conn, table_id), 0);
+    assert_eq!(sqlite_data_file_count(&conn, table_id), 1);
+    drop(conn);
+
+    assert_eq!(
+        ducklake_i32_rows(&ctx, "SELECT id FROM lake.main.ctas_inline ORDER BY id").await,
+        vec![0, 1, 2]
+    );
+}
+
+#[tokio::test]
+async fn create_table_as_session_limit_zero_writes_parquet() {
+    let fixture = Fixture::new();
+    let ctx = DuckLakeSessionContext::new();
+    let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
+    register_ducklake_catalog(&ctx, "lake", backend)
+        .await
+        .unwrap();
+    ctx.sql("SET ducklake.default_data_inlining_row_limit = 0")
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+
+    ctx.sql(
+        "CREATE TABLE lake.main.ctas_file AS \
+         SELECT CAST(i AS INTEGER) AS id FROM range(3) AS t(i)",
+    )
+    .await
+    .unwrap()
+    .collect()
+    .await
+    .unwrap();
+
+    let conn = Connection::open(fixture.catalog_path()).unwrap();
+    let table_id = sqlite_table_id(&conn, "ctas_file");
+    assert!(sqlite_data_file_count(&conn, table_id) > 0);
+    assert_eq!(sqlite_inlined_table_ref_count(&conn, table_id), 0);
+    drop(conn);
+
+    assert_eq!(
+        ducklake_i32_rows(&ctx, "SELECT id FROM lake.main.ctas_file ORDER BY id").await,
+        vec![0, 1, 2]
+    );
+}
+
+#[tokio::test]
+async fn create_table_as_above_threshold_writes_all_rows_to_parquet() {
+    let fixture = Fixture::new();
+    let ctx = DuckLakeSessionContext::new();
+    let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
+    register_ducklake_catalog(&ctx, "lake", backend)
+        .await
+        .unwrap();
+
+    ctx.sql(
+        "CREATE TABLE lake.main.ctas_large AS \
+         SELECT CAST(i AS INTEGER) AS id FROM range(11) AS t(i)",
+    )
+    .await
+    .unwrap()
+    .collect()
+    .await
+    .unwrap();
+
+    let conn = Connection::open(fixture.catalog_path()).unwrap();
+    let table_id = sqlite_table_id(&conn, "ctas_large");
+    assert!(sqlite_data_file_count(&conn, table_id) > 0);
+    assert_eq!(sqlite_data_file_record_count(&conn, table_id), 11);
+    assert_eq!(sqlite_inlined_table_ref_count(&conn, table_id), 0);
+    drop(conn);
+
+    assert_eq!(
+        ducklake_i32_rows(&ctx, "SELECT id FROM lake.main.ctas_large ORDER BY id").await,
+        (0..11).collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn create_table_as_empty_creates_empty_table_without_storage_rows() {
+    let fixture = Fixture::new();
+    let ctx = DuckLakeSessionContext::new();
+    let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
+    register_ducklake_catalog(&ctx, "lake", backend)
+        .await
+        .unwrap();
+
+    ctx.sql(
+        "CREATE TABLE lake.main.ctas_empty AS \
+         SELECT CAST(i AS INTEGER) AS id FROM range(0) AS t(i)",
+    )
+    .await
+    .unwrap()
+    .collect()
+    .await
+    .unwrap();
+
+    let conn = Connection::open(fixture.catalog_path()).unwrap();
+    let table_id = sqlite_table_id(&conn, "ctas_empty");
+    assert_eq!(sqlite_data_file_count(&conn, table_id), 0);
+    assert_eq!(sqlite_inlined_table_ref_count(&conn, table_id), 0);
+    drop(conn);
+
+    let batches = ctx
+        .sql("SELECT COUNT(*) FROM lake.main.ctas_empty")
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let count_array = batches[0].column(0).as_any();
+    let count = if let Some(values) = count_array.downcast_ref::<UInt64Array>() {
+        values.value(0) as i64
+    } else {
+        count_array.downcast_ref::<Int64Array>().unwrap().value(0)
+    };
+    assert_eq!(count, 0);
+}
+
+#[tokio::test]
 async fn flush_inlined_data_materializes_rows_and_preserves_time_travel() {
     let fixture = Fixture::new();
     let ctx = register_fixture(&fixture).await;
@@ -9062,6 +9220,80 @@ async fn flush_inlined_data_splits_partitioned_rows_by_partition_value() {
     assert_eq!(partitioned_files, 3);
     assert_eq!(partition_values, vec!["4", "5", "6"]);
     assert_eq!(hive_paths, 3);
+}
+
+#[tokio::test]
+async fn append_inlines_rows_after_partitioning_is_enabled() {
+    let fixture = Fixture::new();
+    add_partition_metadata_tables(fixture.catalog_path());
+    let ctx = register_fixture(&fixture).await;
+
+    ducklake_sql(&ctx, "ALTER TABLE numbers SET PARTITIONED BY (id)")
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    ctx.sql("INSERT INTO numbers VALUES (4, 'delta'), (5, 'echo'), (6, 'foxtrot')")
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+
+    let conn = Connection::open(fixture.catalog_path()).unwrap();
+    assert_eq!(active_inlined_rows_for_table(&conn, 1), 3);
+    let data_files: i64 = conn
+        .query_row("SELECT COUNT(*) FROM ducklake_data_file", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(data_files, 1);
+    drop(conn);
+
+    assert_eq!(
+        query_numbers_fixture(&fixture, None).await,
+        vec![
+            (1, "alpha".to_string()),
+            (2, "beta".to_string()),
+            (3, "gamma".to_string()),
+            (4, "delta".to_string()),
+            (5, "echo".to_string()),
+            (6, "foxtrot".to_string()),
+        ]
+    );
+
+    let backend = SqliteCatalog::new(fixture.catalog_path());
+    let result = flush_inlined_data(&ctx.state(), &backend, "main", "numbers")
+        .await
+        .unwrap()
+        .expect("partitioned inlined rows should be flushed");
+    assert_eq!(result.rows_flushed, 3);
+    assert_eq!(result.files_created, 3);
+
+    let conn = Connection::open(fixture.catalog_path()).unwrap();
+    assert_eq!(active_inlined_rows_for_table(&conn, 1), 0);
+    let partitioned_files: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM ducklake_data_file WHERE partition_id IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let partition_values = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT partition_value FROM ducklake_file_partition_value \
+                 ORDER BY CAST(partition_value AS BIGINT)",
+            )
+            .unwrap();
+        stmt.query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+    };
+    assert_eq!(partitioned_files, 3);
+    assert_eq!(partition_values, vec!["4", "5", "6"]);
 }
 
 #[tokio::test]
@@ -15964,41 +16196,22 @@ async fn catalog_provider_create_table_as_commits_table_and_data_in_one_snapshot
     assert_eq!(snapshot.0, 2);
     assert_eq!(snapshot.1, 2);
     assert_eq!(snapshot.2, table_id + 1);
-    assert_eq!(snapshot.3, 11);
-    let file: (i64, i64, i64, String, bool, i64, Option<i64>) = conn
+    assert_eq!(snapshot.3, 10);
+    let inline_table: (String, i64) = conn
         .query_row(
-            "SELECT data_file_id, table_id, begin_snapshot, path, path_is_relative, record_count, row_id_start \
-             FROM ducklake_data_file WHERE table_id = ?1",
+            "SELECT table_name, schema_version \
+             FROM ducklake_inlined_data_tables \
+             WHERE table_id = ?1",
             [table_id],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
-                ))
-            },
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .unwrap();
-    assert_eq!(file.0, 10);
-    assert_eq!(file.1, table_id);
-    assert_eq!(file.2, 2);
-    assert_ducklake_generated_data_path(&file.3);
-    assert!(file.4);
-    assert_eq!(file.5, 2);
-    assert_eq!(file.6, Some(0));
-    assert!(
-        fixture
-            ._tmp
-            .path()
-            .join("data")
-            .join("ctas")
-            .join(&file.3)
-            .exists()
+    assert_eq!(
+        inline_table,
+        (format!("ducklake_inlined_data_{table_id}_2"), 2)
     );
+    assert_eq!(active_inlined_rows_for_table(&conn, table_id), 2);
+    assert_eq!(sqlite_data_file_count(&conn, table_id), 0);
     let changes: String = conn
         .query_row(
             "SELECT changes_made FROM ducklake_snapshot_changes WHERE snapshot_id = 2",
@@ -16084,26 +16297,19 @@ async fn catalog_provider_concurrent_create_table_as_different_names_do_not_fals
             .unwrap()
     };
     assert_eq!(created_tables.len(), 2);
-    let active_files: Vec<(String, i64, i64)> = {
-        let mut stmt = conn
-            .prepare(
-                "SELECT t.table_name, f.data_file_id, f.record_count \
-                 FROM ducklake_data_file f \
-                 JOIN ducklake_table t USING(table_id) \
-                 WHERE t.table_name IN ('concurrent_a', 'concurrent_b') \
-                   AND f.end_snapshot IS NULL \
-                 ORDER BY t.table_name",
-            )
-            .unwrap();
-        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-            .unwrap()
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .unwrap()
-    };
-    assert_eq!(active_files.len(), 2);
-    assert_eq!(active_files[0].2, 1);
-    assert_eq!(active_files[1].2, 1);
-    assert_ne!(active_files[0].1, active_files[1].1);
+    for (table_name, table_id) in &created_tables {
+        assert_eq!(
+            active_inlined_rows_for_table(&conn, *table_id),
+            1,
+            "{table_name}"
+        );
+        assert_eq!(
+            sqlite_inlined_table_ref_count(&conn, *table_id),
+            1,
+            "{table_name}"
+        );
+        assert_eq!(sqlite_data_file_count(&conn, *table_id), 0, "{table_name}");
+    }
     let snapshot_count: i64 = conn
         .query_row("SELECT COUNT(*) FROM ducklake_snapshot", [], |row| {
             row.get(0)
@@ -16206,6 +16412,11 @@ async fn catalog_provider_create_table_as_writes_registered_object_store() {
     let conn = Connection::open(fixture.catalog_path()).unwrap();
     conn.execute(
         "UPDATE ducklake_metadata SET value = 'memory://lake/ctas-root/' WHERE key = 'data_path'",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO ducklake_metadata VALUES ('data_inlining_row_limit', '0', NULL, NULL)",
         [],
     )
     .unwrap();
@@ -23703,6 +23914,22 @@ async fn query_id_name_sql(ctx: &SessionContext, sql: &str) -> Vec<(i32, String)
     rows
 }
 
+async fn ducklake_i32_rows(ctx: &DuckLakeSessionContext, sql: &str) -> Vec<i32> {
+    let batches = ctx.sql(sql).await.unwrap().collect().await.unwrap();
+    let mut rows = Vec::new();
+    for batch in batches {
+        let ids = batch
+            .column(0)
+            .as_any()
+            .downcast_ref::<Int32Array>()
+            .unwrap();
+        for row in 0..batch.num_rows() {
+            rows.push(ids.value(row));
+        }
+    }
+    rows
+}
+
 async fn assert_count_and_sum(ctx: &SessionContext, table_name: &str, count: u64, sum: i64) {
     let batches = ctx
         .sql(&format!("SELECT COUNT(*), SUM(k) FROM {table_name}"))
@@ -25489,6 +25716,71 @@ fn add_partition_metadata_tables(catalog_path: &std::path::Path) {
         ",
     )
     .unwrap();
+}
+
+fn active_inlined_rows_for_table(conn: &Connection, table_id: i64) -> i64 {
+    let table_name: String = conn
+        .query_row(
+            "SELECT table_name FROM ducklake_inlined_data_tables \
+             WHERE table_id = ?1 \
+             ORDER BY schema_version DESC \
+             LIMIT 1",
+            params![table_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let quoted_table_name = table_name.replace('"', "\"\"");
+    conn.query_row(
+        &format!("SELECT COUNT(*) FROM \"{quoted_table_name}\" WHERE end_snapshot IS NULL"),
+        [],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
+fn sqlite_table_id(conn: &Connection, table_name: &str) -> i64 {
+    conn.query_row(
+        "SELECT table_id FROM ducklake_table WHERE table_name = ?1 AND end_snapshot IS NULL",
+        params![table_name],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
+fn sqlite_data_file_count(conn: &Connection, table_id: i64) -> i64 {
+    conn.query_row(
+        "SELECT COUNT(*) FROM ducklake_data_file WHERE table_id = ?1",
+        params![table_id],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
+fn sqlite_data_file_record_count(conn: &Connection, table_id: i64) -> i64 {
+    conn.query_row(
+        "SELECT COALESCE(SUM(record_count), 0) FROM ducklake_data_file WHERE table_id = ?1",
+        params![table_id],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
+fn sqlite_inlined_table_ref_count(conn: &Connection, table_id: i64) -> i64 {
+    conn.query_row(
+        "SELECT COUNT(*) FROM ducklake_inlined_data_tables WHERE table_id = ?1",
+        params![table_id],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
+fn sqlite_latest_next_file_id(conn: &Connection) -> i64 {
+    conn.query_row(
+        "SELECT next_file_id FROM ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1",
+        [],
+        |row| row.get(0),
+    )
+    .unwrap()
 }
 
 fn add_sort_metadata_tables(catalog_path: &std::path::Path) {
