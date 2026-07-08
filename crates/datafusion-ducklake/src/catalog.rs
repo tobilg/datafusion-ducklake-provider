@@ -213,6 +213,12 @@ where
         Ok(())
     }
 
+    #[cfg(any(
+        feature = "sqlite",
+        feature = "duckdb",
+        feature = "postgres",
+        feature = "quack"
+    ))]
     pub(crate) fn set_session_default_data_inlining_row_limit(&self, limit: usize) {
         *write_lock(&self.session_default_data_inlining_row_limit) = limit;
     }
