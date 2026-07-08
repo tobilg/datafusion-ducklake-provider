@@ -351,9 +351,7 @@ fn normalize_object_path(path: &str) -> Option<String> {
         match segment {
             "" | "." => continue,
             ".." => {
-                if segments.pop().is_none() {
-                    return None;
-                }
+                segments.pop()?;
             }
             other => segments.push(other),
         }
