@@ -1,0 +1,43 @@
+[package]
+name = "ducklake-storage"
+version = "0.1.0"
+description = "Async DuckLake catalog backends and metadata maintenance hooks."
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+categories = ["database"]
+keywords = ["ducklake", "lakehouse", "catalog"]
+
+[dependencies]
+async-trait.workspace = true
+arrow.workspace = true
+chrono.workspace = true
+ducklake-catalog = { version = "0.1.0", path = "../ducklake-catalog" }
+object_store.workspace = true
+parquet.workspace = true
+arrow-schema.workspace = true
+sqlparser.workspace = true
+thiserror.workspace = true
+
+reqwest = { workspace = true, optional = true }
+rusqlite = { workspace = true, optional = true }
+duckdb = { workspace = true, optional = true }
+tokio-postgres = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+uuid.workspace = true
+
+[features]
+default = ["sqlite"]
+embedded = ["sqlite", "duckdb"]
+remote = ["postgres", "quack"]
+object-store-s3 = ["object_store/aws"]
+sqlite = ["dep:rusqlite", "dep:tokio"]
+duckdb = ["dep:duckdb", "dep:tokio"]
+postgres = ["dep:tokio-postgres", "dep:tokio"]
+quack = ["dep:reqwest", "dep:tokio"]
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true

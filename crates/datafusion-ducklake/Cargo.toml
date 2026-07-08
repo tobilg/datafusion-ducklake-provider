@@ -1,0 +1,81 @@
+[package]
+name = "datafusion-ducklake-provider"
+version = "0.1.0"
+description = "Apache DataFusion providers for the DuckLake table format."
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+categories = ["database"]
+keywords = ["datafusion", "ducklake", "lakehouse"]
+
+[dependencies]
+async-trait.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+crc32fast.workspace = true
+datafusion.workspace = true
+datafusion-datasource.workspace = true
+ducklake-catalog = { version = "0.1.0", path = "../ducklake-catalog" }
+ducklake-storage = { version = "0.1.0", path = "../ducklake-storage", default-features = false }
+futures-util.workspace = true
+parquet.workspace = true
+roaring.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[features]
+default = ["sqlite"]
+embedded = ["sqlite", "duckdb"]
+remote = ["postgres", "quack"]
+object-store-s3 = ["ducklake-storage/object-store-s3"]
+sqlite = ["ducklake-storage/sqlite"]
+duckdb = ["ducklake-storage/duckdb"]
+postgres = ["ducklake-storage/postgres"]
+quack = ["ducklake-storage/quack"]
+
+[[example]]
+name = "sqlite_table"
+path = "examples/sqlite_table.rs"
+required-features = ["sqlite"]
+
+[[example]]
+name = "sqlite_catalog"
+path = "examples/sqlite_catalog.rs"
+required-features = ["sqlite"]
+
+[[example]]
+name = "sqlite_table_factory"
+path = "examples/sqlite_table_factory.rs"
+required-features = ["sqlite"]
+
+[[example]]
+name = "s3_table_factory"
+path = "examples/s3_table_factory.rs"
+required-features = ["sqlite", "object-store-s3"]
+
+[[example]]
+name = "duckdb_file_catalog"
+path = "examples/duckdb_file_catalog.rs"
+required-features = ["duckdb"]
+
+[[example]]
+name = "postgres_catalog"
+path = "examples/postgres_catalog.rs"
+required-features = ["postgres"]
+
+[[example]]
+name = "quack_catalog"
+path = "examples/quack_catalog.rs"
+required-features = ["quack"]
+
+[dev-dependencies]
+datafusion-sqllogictest.workspace = true
+rusqlite.workspace = true
+sqllogictest.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio-postgres.workspace = true

@@ -1,0 +1,26 @@
+[profile.quick]
+failure-output = "immediate-final"
+success-output = "never"
+status-level = "fail"
+fail-fast = true
+
+[profile.oracle-local]
+failure-output = "immediate-final"
+success-output = "never"
+status-level = "fail"
+fail-fast = false
+retries = 0
+
+[profile.remote]
+failure-output = "immediate-final"
+success-output = "never"
+status-level = "fail"
+fail-fast = false
+retries = { backoff = "fixed", count = 1, delay = "5s" }
+
+[profile.release]
+failure-output = "immediate-final"
+success-output = "never"
+status-level = "fail"
+fail-fast = false
+retries = 0

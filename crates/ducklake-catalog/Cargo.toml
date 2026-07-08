@@ -1,0 +1,15 @@
+[package]
+name = "ducklake-catalog"
+version = "0.1.0"
+description = "Pure DuckLake catalog metadata, schema, type, stats, and path logic."
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+categories = ["database"]
+keywords = ["ducklake", "lakehouse", "catalog"]
+
+[dependencies]
+serde_json.workspace = true
+thiserror.workspace = true

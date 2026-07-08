@@ -1,0 +1,8 @@
+[submodule "external-projects/ducklake"]
+	path = external-projects/ducklake
+	url = https://github.com/duckdb/ducklake.git
+	branch = v1.5-variegata
+[submodule "external-projects/duckdb-quack"]
+	path = external-projects/duckdb-quack
+	url = https://github.com/duckdb/duckdb-quack.git
+	branch = v1.5-variegata

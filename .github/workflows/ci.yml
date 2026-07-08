@@ -1,0 +1,389 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  quick:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/ducklake-fixtures
+          key: ${{ runner.os }}-quick-${{ hashFiles('Cargo.lock') }}
+      - name: Check formatting
+        run: cargo fmt --check
+      - name: Run quick test tier
+        run: scripts/test-fast.sh --jobs 2
+      - name: Upload quick logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: quick-test-artifacts
+          path: |
+            target/ducklake-test-logs
+            target/ducklake-test-timings
+          if-no-files-found: ignore
+
+  upstream-direct:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/ducklake-fixtures
+          key: ${{ runner.os }}-upstream-direct-${{ hashFiles('Cargo.lock') }}
+      - name: Run direct upstream sqllogictest tier
+        env:
+          DUCKLAKE_UPSTREAM_TEST_REQUIRED: "1"
+        run: scripts/test-upstream-direct.sh --jobs 1
+      - name: Upload direct replay logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: upstream-direct-test-artifacts
+          path: |
+            target/ducklake-test-logs
+            target/ducklake-test-timings
+          if-no-files-found: ignore
+
+  local-oracle:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [duckdb_oracle, duckdb_file_oracle]
+        shard:
+          - read
+          - schema_evolution
+          - write_maintenance
+          - inlining
+          - delete_update
+          - metadata_views
+          - s3
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/ducklake-fixtures
+          key: ${{ runner.os }}-${{ matrix.suite }}-${{ matrix.shard }}-${{ hashFiles('Cargo.lock') }}
+      - name: Install DuckDB CLI
+        run: scripts/install-duckdb-cli.sh
+      - name: Install cargo-nextest
+        run: cargo install cargo-nextest --locked
+      - name: Verify DuckDB oracle extension
+        run: duckdb -no-init -batch -c "INSTALL ducklake; LOAD ducklake;"
+      - name: Run local oracle shard
+        env:
+          DUCKLAKE_TEST_RUNNER: nextest
+          DUCKLAKE_NEXTEST_PROFILE: oracle-local
+          # Fail (instead of silently skipping) if the DuckDB oracle is missing.
+          DUCKLAKE_REQUIRE_ORACLE: "1"
+        run: scripts/run-oracle-shard.sh ${{ matrix.suite }} ${{ matrix.shard }}
+      - name: Upload local oracle logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: local-oracle-${{ matrix.suite }}-${{ matrix.shard }}-artifacts
+          path: |
+            target/ducklake-test-logs
+            target/ducklake-test-timings
+          if-no-files-found: ignore
+
+  postgres-minio:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/ducklake-fixtures
+          key: ${{ runner.os }}-postgres-minio-${{ hashFiles('Cargo.lock') }}
+      - name: Install DuckDB CLI
+        run: scripts/install-duckdb-cli.sh
+      - name: Verify DuckDB remote oracle extensions
+        run: duckdb -no-init -batch -c "INSTALL ducklake; LOAD ducklake; INSTALL postgres; LOAD postgres; INSTALL httpfs; LOAD httpfs;"
+      - name: Run Postgres/MinIO live tier
+        env:
+          # Fail (instead of silently skipping) if Postgres/MinIO or the DuckDB
+          # extensions are unavailable once the tier has been provisioned.
+          DUCKLAKE_REQUIRE_ORACLE: "1"
+        run: scripts/test-live-postgres-minio.sh --jobs 1
+      - name: Upload Postgres/MinIO logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: postgres-minio-test-artifacts
+          path: |
+            target/ducklake-test-logs
+            target/ducklake-test-timings
+          if-no-files-found: ignore
+
+  quack-live:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/ducklake-fixtures
+          key: ${{ runner.os }}-quack-live-${{ hashFiles('Cargo.lock') }}
+      - name: Install DuckDB CLI
+        run: scripts/install-duckdb-cli.sh
+      - name: Verify DuckDB Quack extension
+        run: duckdb -no-init -batch -c "INSTALL ducklake; LOAD ducklake; INSTALL quack; LOAD quack;"
+      - name: Run Quack live tier
+        run: scripts/test-live-quack.sh --jobs 1
+      - name: Upload Quack logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: quack-live-test-artifacts
+          path: |
+            target/ducklake-test-logs
+            target/ducklake-test-timings
+          if-no-files-found: ignore
+
+  feature-powerset:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check empty feature sets
+        run: |
+          cargo clippy -p ducklake-storage --no-default-features --all-targets -- -D warnings
+          cargo clippy -p datafusion-ducklake-provider --no-default-features --all-targets -- -D warnings
+      - name: Clippy all backends (library + tests)
+        # Lints every backend AND all test/example targets with all features on.
+        # With all backends live there is no cross-feature dead code, so only
+        # `dead_code` needs allowing (a couple of methods are unreachable when a
+        # higher-priority backend wins the cfg dispatch). `too_many_arguments` and
+        # `large_enum_variant` are accepted design choices in this codebase.
+        # NOTE: do NOT run `cargo clippy --fix` on a single feature set — its
+        # fixes are feature-blind and will break the other backend builds. See
+        # CONTRIBUTING.md.
+        run: |
+          cargo clippy --workspace --all-features --all-targets -- \
+            -D warnings \
+            -A dead_code \
+            -A clippy::too_many_arguments \
+            -A clippy::large_enum_variant
+      - name: Check remote-only feature set
+        run: cargo check --workspace --no-default-features --features ducklake-storage/postgres,ducklake-storage/quack,datafusion-ducklake-provider/postgres,datafusion-ducklake-provider/quack
+      - name: Check remote-only native dependencies
+        run: scripts/check-remote-native-deps.sh
+      - name: Install cargo-hack
+        run: cargo install cargo-hack --locked
+      - name: Check ducklake-storage non-DuckDB feature powerset
+        run: cargo hack --package ducklake-storage --feature-powerset --exclude-features duckdb,embedded check
+      - name: Check datafusion-ducklake-provider non-embedded feature powerset
+        run: cargo hack --package datafusion-ducklake-provider --feature-powerset --exclude-features duckdb,embedded check
+      - name: Check targeted embedded feature sets
+        run: |
+          cargo check -p ducklake-storage --no-default-features --features embedded
+          cargo check -p datafusion-ducklake-provider --no-default-features --features embedded
+          cargo check -p datafusion-ducklake-provider --no-default-features --features duckdb
+
+  docs-examples:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check documentation hygiene
+        run: scripts/check-docs.sh
+      - name: Check package layout
+        run: scripts/check-package-layout.sh
+      - name: Check publish dry-run
+        run: scripts/check-publish-dry-run.sh
+
+  dependency-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargo-deny-${{ hashFiles('Cargo.lock') }}
+      - name: Install cargo-deny
+        run: cargo install cargo-deny --locked
+      - name: Check advisories, licenses, bans, and sources
+        run: cargo deny check
+
+  compatibility:
+    runs-on: ubuntu-latest
+    needs:
+      - quick
+      - upstream-direct
+      - local-oracle
+      - postgres-minio
+      - quack-live
+      - feature-powerset
+      - docs-examples
+      - dependency-audit
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Download test artifacts
+        uses: actions/download-artifact@v7
+        with:
+          path: target/ducklake-ci-artifacts
+      - name: Validate test artifacts
+        run: |
+          test -d target/ducklake-ci-artifacts
+          find target/ducklake-ci-artifacts -type f | grep -q .
+      - name: Check final upstream DuckLake oracle coverage
+        env:
+          DUCKLAKE_UPSTREAM_TEST_REQUIRED: "1"
+          DUCKLAKE_UPSTREAM_ORACLE_MIN_PERCENT: "90"
+        run: scripts/test-coverage-only.sh --jobs 1
+
+  publish-crates:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    needs:
+      - compatibility
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Verify release tag matches crate versions
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          if [[ "$version" == "$GITHUB_REF_NAME" || -z "$version" ]]; then
+            echo "Release tags must use the v<semver> form, got: $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+
+          mkdir -p target
+          cargo metadata --no-deps --format-version 1 > target/release-metadata.json
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+
+          expected = os.environ["GITHUB_REF_NAME"][1:]
+          crates = ["ducklake-catalog", "ducklake-storage", "datafusion-ducklake-provider"]
+          with open("target/release-metadata.json", encoding="utf-8") as fh:
+              metadata = json.load(fh)
+          versions = {
+              package["name"]: package["version"]
+              for package in metadata["packages"]
+              if package["name"] in crates
+          }
+          missing = [crate for crate in crates if crate not in versions]
+          mismatched = {
+              crate: version
+              for crate, version in versions.items()
+              if version != expected
+          }
+          if missing or mismatched:
+              print(f"Expected release version {expected}")
+              if missing:
+                  print(f"Missing workspace crates: {missing}")
+              if mismatched:
+                  print(f"Version mismatches: {mismatched}")
+              sys.exit(1)
+          PY
+      - name: Publish workspace crates to crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          if [[ -z "${CARGO_REGISTRY_TOKEN:-}" ]]; then
+            echo "CARGO_REGISTRY_TOKEN secret is required for crates.io publishing" >&2
+            exit 1
+          fi
+
+          crate_version_exists() {
+            local crate="$1"
+            if scripts/check-crate-version.sh "$crate" "$version"; then
+              return 0
+            fi
+            local status="$?"
+            if [[ "$status" -eq 1 ]]; then
+              return 1
+            fi
+            exit "$status"
+          }
+
+          wait_for_crate() {
+            local crate="$1"
+            for attempt in {1..30}; do
+              if crate_version_exists "$crate"; then
+                return 0
+              fi
+              echo "Waiting for $crate $version to appear on crates.io ($attempt/30)"
+              sleep 10
+            done
+            echo "$crate $version did not appear on crates.io in time" >&2
+            exit 1
+          }
+
+          publish_if_missing() {
+            local crate="$1"
+            if crate_version_exists "$crate"; then
+              echo "$crate $version is already published; skipping"
+              return 0
+            fi
+            cargo publish -p "$crate" --dry-run
+            cargo publish -p "$crate"
+          }
+
+          publish_if_missing ducklake-catalog
+          wait_for_crate ducklake-catalog
+          publish_if_missing ducklake-storage
+          wait_for_crate ducklake-storage
+          publish_if_missing datafusion-ducklake-provider
