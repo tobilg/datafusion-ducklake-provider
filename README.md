@@ -143,24 +143,25 @@ documented as clear unsupported feature errors in `docs/sql-reference.md`.
 
 ## Documentation
 
-- `docs/README.md`: documentation index and recommended reading paths.
-- `docs/quickstart.md`: first-run DuckDB fixture plus DataFusion query example.
-- `docs/user-guide.md`: onboarding, dependency setup, registration patterns,
+- [docs/README.md](docs/README.md): documentation index and recommended reading paths.
+- [docs/quickstart.md](docs/quickstart.md): first-run DataFusion catalog creation
+  plus query example.
+- [docs/user-guide.md](docs/user-guide.md): onboarding, dependency setup, registration patterns,
   backend setup, object stores, reads, writes, maintenance, and examples.
-- `docs/sql-reference.md`: DuckLake-specific SQL commands, `ducklake_sql`
+- [docs/sql-reference.md](docs/sql-reference.md): DuckLake-specific SQL commands, `ducklake_sql`
   compatibility shims, table function forms, DDL/DML, maintenance calls, and
   current unsupported SQL surface.
-- `docs/architecture.md`: crate boundaries, read/write/maintenance paths,
+- [docs/architecture.md](docs/architecture.md): crate boundaries, read/write/maintenance paths,
   backend responsibilities, object-store handling, virtual columns, and testing
   architecture.
-- `docs/compatibility.md`: pinned dependency and feature compatibility matrix.
-- `docs/known-limitations.md`: unsupported or intentionally fail-closed
+- [docs/compatibility.md](docs/compatibility.md): pinned dependency and feature compatibility matrix.
+- [docs/known-limitations.md](docs/known-limitations.md): unsupported or intentionally fail-closed
   current behavior.
-- `docs/testing.md`: local test tiers, sharded oracle runners, remote service
+- [docs/testing.md](docs/testing.md): local test tiers, sharded oracle runners, remote service
   setup, logs/timings, and CI matrix structure.
-- `docs/integration-tests.md`: local, Docker-backed, DuckDB oracle, upstream
+- [docs/integration-tests.md](docs/integration-tests.md): local, Docker-backed, DuckDB oracle, upstream
   sqllogictest, and Quack test gates.
-- `docs/troubleshooting.md`: common setup, backend, object-store, and test
+- [docs/troubleshooting.md](docs/troubleshooting.md): common setup, backend, object-store, and test
   runner problems.
 
 ## Releases And License
