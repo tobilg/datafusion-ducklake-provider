@@ -9226,6 +9226,13 @@ async fn flush_inlined_data_splits_partitioned_rows_by_partition_value() {
 async fn append_inlines_rows_after_partitioning_is_enabled() {
     let fixture = Fixture::new();
     add_partition_metadata_tables(fixture.catalog_path());
+    let conn = Connection::open(fixture.catalog_path()).unwrap();
+    conn.execute(
+        "INSERT INTO ducklake_metadata VALUES ('data_inlining_row_limit', '100', NULL, NULL)",
+        [],
+    )
+    .unwrap();
+    drop(conn);
     let ctx = register_fixture(&fixture).await;
 
     ducklake_sql(&ctx, "ALTER TABLE numbers SET PARTITIONED BY (id)")

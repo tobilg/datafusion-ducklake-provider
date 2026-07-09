@@ -33,7 +33,7 @@ fn datafusion_local_object_store_path_preserves_absolute_paths() {
 
 #[test]
 fn data_inlining_row_limit_defaults_to_duckdb_reference_value() {
-    assert_eq!(DEFAULT_DATA_INLINING_ROW_LIMIT, 10);
+    assert_eq!(crate::config::DUCKLAKE_DEFAULT_DATA_INLINING_ROW_LIMIT, 10);
 }
 
 #[test]

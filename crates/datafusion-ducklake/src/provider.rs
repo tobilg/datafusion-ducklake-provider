@@ -9,10 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::config::{
-    DUCKLAKE_DEFAULT_DATA_INLINING_ROW_LIMIT, DUCKLAKE_DEFAULT_MAX_RETRY_COUNT, DuckLakeConfig,
-    parse_size_bytes,
-};
+use crate::config::{DUCKLAKE_DEFAULT_MAX_RETRY_COUNT, DuckLakeConfig, parse_size_bytes};
 use crate::materialize_exec::{DuckLakeMaterializeExec, MaterializeReasons, MaterializedFileSpec};
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -113,7 +110,6 @@ const DUCKLAKE_DELETE_FILE_PATH_FIELD_ID: i64 = 2_147_483_546;
 const DUCKLAKE_DELETE_POS_FIELD_ID: i64 = 2_147_483_545;
 const DUCKLAKE_INTERNAL_ROW_ID_FIELD_ID: i64 = 2_147_483_540;
 const DUCKLAKE_INTERNAL_SNAPSHOT_FIELD_ID: i64 = 2_147_483_539;
-const DEFAULT_DATA_INLINING_ROW_LIMIT: usize = DUCKLAKE_DEFAULT_DATA_INLINING_ROW_LIMIT;
 const DEFAULT_APPEND_TARGET_FILE_SIZE_BYTES: usize = 512 * 1024 * 1024;
 const STAGED_PARQUET_UPLOAD_CHUNK_BYTES: usize = 8 * 1024 * 1024;
 const DEFAULT_DELETE_OLDER_THAN_INTERVAL: &str = "2 days";
@@ -2303,6 +2299,7 @@ struct StagedInlinedAppend {
     schema_version: i64,
     schema: TableSchema,
     batches: Vec<RecordBatch>,
+    column_stats: Vec<FileColumnStats>,
     rows_appended: i64,
 }
 
@@ -2528,11 +2525,13 @@ where
                 &inline_batches,
                 inlined_write_sort.as_ref(),
             )?;
+            let column_stats = append_column_stats(plan.table.table_id, &plan.schema, &batches)?;
             return Ok(StagedAppend::Inlined(StagedInlinedAppend {
                 table_id: plan.table.table_id,
                 schema_version: snapshot.schema_version,
                 schema: plan.schema,
                 batches,
+                column_stats,
                 rows_appended,
             }));
         }
@@ -2587,6 +2586,7 @@ where
                 schema_version: staged.schema_version,
                 schema: staged.schema.clone(),
                 batches: staged.batches.clone(),
+                column_stats: staged.column_stats.clone(),
                 rows_appended: staged.rows_appended,
                 changes_made: format!("inserted_into_table:{}", staged.table_id.0),
                 commit_message: "datafusion append".into(),
@@ -3261,6 +3261,7 @@ pub(crate) enum StagedCreateTableData {
     Empty,
     Inlined {
         batches: Vec<RecordBatch>,
+        column_stats: Vec<FileColumnStats>,
         rows_inserted: i64,
     },
     Files(Vec<StagedCreateTableAppendFile>),
@@ -3453,8 +3454,10 @@ pub(crate) fn stage_create_table_data(
             .ok()
             .is_some_and(|rows| rows <= data_inlining_row_limit)
     {
+        let column_stats = append_column_stats(table_id, &table_schema, &write_batches)?;
         return Ok(StagedCreateTableData::Inlined {
             batches: write_batches,
+            column_stats,
             rows_inserted,
         });
     }
@@ -3976,7 +3979,7 @@ fn ducklake_session_target_file_size_bytes(options: &ConfigOptions) -> Result<Op
 fn scoped_data_inlining_row_limit(
     metadata: &ducklake_catalog::CatalogMetadata,
     plan: &TableScanPlan,
-    options: &ConfigOptions,
+    _options: &ConfigOptions,
 ) -> Result<usize> {
     scoped_metadata_value(
         metadata,
@@ -3986,7 +3989,7 @@ fn scoped_data_inlining_row_limit(
     )
     .map(parse_data_inlining_row_limit)
     .transpose()
-    .map(|value| value.unwrap_or_else(|| ducklake_session_default_data_inlining_row_limit(options)))
+    .map(|value| value.unwrap_or(0))
 }
 
 fn ctas_data_inlining_row_limit(
@@ -3998,14 +4001,6 @@ fn ctas_data_inlining_row_limit(
         .map(parse_data_inlining_row_limit)
         .transpose()
         .map(|value| value.unwrap_or(session_default))
-}
-
-fn ducklake_session_default_data_inlining_row_limit(options: &ConfigOptions) -> usize {
-    options
-        .extensions
-        .get::<DuckLakeConfig>()
-        .map(DuckLakeConfig::default_data_inlining_row_limit)
-        .unwrap_or(DEFAULT_DATA_INLINING_ROW_LIMIT)
 }
 
 fn append_inlining_supported_by_provider(schema: &TableSchema) -> bool {
@@ -5136,10 +5131,13 @@ where
             row_ids: updated.row_ids.clone(),
             rows_deleted: updated.rows_updated,
         });
+        let column_stats =
+            append_column_stats(plan.table.table_id, &plan.schema, &updated.batches)?;
         inlined_data_appends.push(InlinedDataAppend {
             schema_version: snapshot.schema_version,
             schema: plan.schema.clone(),
             batches: updated.batches,
+            column_stats,
             row_ids: Some(updated.row_ids),
             rows_appended: updated.rows_updated,
         });
@@ -9650,6 +9648,18 @@ impl AppendStatsCollector {
             .map(AppendColumnStats::into_file_stats)
             .collect()
     }
+}
+
+fn append_column_stats(
+    table_id: TableId,
+    schema: &TableSchema,
+    batches: &[RecordBatch],
+) -> Result<Vec<FileColumnStats>> {
+    let mut collector = AppendStatsCollector::new(table_id, DataFileId(0), schema);
+    for batch in batches {
+        collector.record_batch(batch)?;
+    }
+    Ok(collector.into_file_stats())
 }
 
 #[derive(Debug)]

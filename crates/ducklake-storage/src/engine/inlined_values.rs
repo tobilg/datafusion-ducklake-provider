@@ -2646,16 +2646,12 @@ where
         )));
     }
     match field.ducklake_type {
-        DuckLakeType::Geometry => {
-            return Err(StorageError::Unsupported(
-                "Inlined append writes do not support DuckLake GEOMETRY columns".into(),
-            ));
-        }
-        DuckLakeType::Variant => {
-            return Err(StorageError::Unsupported(
-                "Inlined append writes do not support DuckLake VARIANT columns".into(),
-            ));
-        }
+        DuckLakeType::Geometry => Err(StorageError::Unsupported(
+            "Inlined append writes do not support DuckLake GEOMETRY columns".into(),
+        )),
+        DuckLakeType::Variant => Err(StorageError::Unsupported(
+            "Inlined append writes do not support DuckLake VARIANT columns".into(),
+        )),
         DuckLakeType::Struct | DuckLakeType::List | DuckLakeType::Map => {
             validate_nested_field_shape(field)?;
             validate_type(field)?;

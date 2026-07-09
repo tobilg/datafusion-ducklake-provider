@@ -10,6 +10,7 @@ use crate::{
     PartitioningBatchCommit, PartitioningCommit, PartitioningTableCommit, TableChangeCommit,
     TruncateTableCommit,
 };
+use arrow::array::Int32Array;
 use ducklake_catalog::{
     CatalogError, DeleteFileId, DuckLakeType, SUPPORTED_VERSION, SnapshotSelector, TableSchema,
 };
@@ -3397,6 +3398,88 @@ fn sqlite_append_updates_table_column_stats() {
 }
 
 #[test]
+fn sqlite_inlined_append_updates_table_column_stats() {
+    let temp = tempfile::NamedTempFile::new().unwrap();
+    let conn = Connection::open(temp.path()).unwrap();
+    conn.execute_batch(
+        r#"
+            CREATE TABLE ducklake_snapshot(snapshot_id BIGINT PRIMARY KEY, snapshot_time TIMESTAMPTZ, schema_version BIGINT, next_catalog_id BIGINT, next_file_id BIGINT);
+            CREATE TABLE ducklake_snapshot_changes(snapshot_id BIGINT PRIMARY KEY, changes_made VARCHAR, author VARCHAR, commit_message VARCHAR, commit_extra_info VARCHAR);
+            CREATE TABLE ducklake_data_file(data_file_id BIGINT PRIMARY KEY, table_id BIGINT, begin_snapshot BIGINT, end_snapshot BIGINT, file_order BIGINT, path VARCHAR, path_is_relative BOOLEAN, file_format VARCHAR, record_count BIGINT, file_size_bytes BIGINT, footer_size BIGINT, row_id_start BIGINT, partition_id BIGINT, encryption_key VARCHAR, mapping_id BIGINT, partial_max BIGINT);
+            CREATE TABLE ducklake_column(column_id BIGINT, begin_snapshot BIGINT, end_snapshot BIGINT, table_id BIGINT, column_order BIGINT, column_name VARCHAR, column_type VARCHAR, initial_default VARCHAR, default_value VARCHAR, nulls_allowed BOOLEAN, parent_column BIGINT, default_value_type VARCHAR, default_value_dialect VARCHAR);
+            CREATE TABLE ducklake_table_stats(table_id BIGINT, record_count BIGINT, next_row_id BIGINT, file_size_bytes BIGINT);
+            CREATE TABLE ducklake_table_column_stats(table_id BIGINT, column_id BIGINT, contains_null BOOLEAN, contains_nan BOOLEAN, min_value VARCHAR, max_value VARCHAR, extra_stats VARCHAR);
+            CREATE TABLE ducklake_inlined_data_tables(table_id BIGINT, table_name VARCHAR, schema_version BIGINT);
+
+            INSERT INTO ducklake_snapshot VALUES (1, '2026-06-26 00:00:00+00', 1, 10, 10);
+            INSERT INTO ducklake_column VALUES (1, 1, NULL, 1, 0, 'id', 'int32', NULL, NULL, true, NULL, 'literal', NULL);
+            INSERT INTO ducklake_table_stats VALUES (1, 1, 1, 100);
+            INSERT INTO ducklake_table_column_stats VALUES (1, 1, false, false, '10', '20', NULL);
+            "#,
+    )
+    .unwrap();
+    drop(conn);
+
+    let schema = TableSchema {
+        columns: vec![schema_field(1, "id", "int32", DuckLakeType::Int32)],
+        by_field_id: HashMap::from([(ducklake_catalog::ColumnId(1), vec![0])]),
+    };
+    let arrow_schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int32, true)]));
+    let batch =
+        RecordBatch::try_new(arrow_schema, vec![Arc::new(Int32Array::from(vec![5, 30]))]).unwrap();
+    let column_stats = vec![test_file_column_stats(
+        0,
+        TableId(1),
+        ducklake_catalog::ColumnId(1),
+        None,
+        2,
+        0,
+        "5",
+        "30",
+    )];
+
+    let backend = SqliteCatalog::new(temp.path());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        backend
+            .commit_append_inlined_data(InlinedDataAppendCommit {
+                table_id: TableId(1),
+                expected_snapshot: SnapshotId(1),
+                schema_version: 1,
+                schema,
+                batches: vec![batch],
+                column_stats,
+                rows_appended: 2,
+                changes_made: "inserted_into_table:1".into(),
+                commit_message: "sqlite inlined append stats".into(),
+            })
+            .await
+            .unwrap();
+    });
+
+    let conn = Connection::open(temp.path()).unwrap();
+    let stats: (Option<bool>, Option<bool>, Option<String>, Option<String>) = conn
+        .query_row(
+            "SELECT contains_null, contains_nan, min_value, max_value \
+                 FROM ducklake_table_column_stats WHERE table_id = 1 AND column_id = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        stats,
+        (
+            Some(false),
+            Some(false),
+            Some("5".to_string()),
+            Some("30".to_string())
+        )
+    );
+}
+
+#[test]
 fn sqlite_inlined_append_writes_reference_scalar_types() {
     let temp = tempfile::NamedTempFile::new().unwrap();
     let conn = Connection::open(temp.path()).unwrap();
@@ -3647,6 +3730,7 @@ fn sqlite_inlined_append_writes_reference_scalar_types() {
                 schema_version: 1,
                 schema: schema.clone(),
                 batches: vec![batch],
+                column_stats: Vec::new(),
                 rows_appended: 2,
                 changes_made: "inserted_into_table:1".into(),
                 commit_message: "sqlite numeric inlined append".into(),

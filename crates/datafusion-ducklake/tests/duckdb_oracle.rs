@@ -4191,6 +4191,7 @@ async fn upstream_schema_evolution_field_ids_datafusion_write_duckdb_parquet_sch
         );
         return;
     };
+    fixture.persist_data_inlining_row_limit(0).unwrap();
 
     datafusion_write_field_id_tables(&fixture).await;
 

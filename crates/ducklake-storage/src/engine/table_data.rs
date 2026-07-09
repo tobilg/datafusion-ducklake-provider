@@ -571,6 +571,7 @@ pub struct InlinedDataAppendCommit {
     pub schema_version: i64,
     pub schema: TableSchema,
     pub batches: Vec<RecordBatch>,
+    pub column_stats: Vec<FileColumnStats>,
     pub rows_appended: i64,
     pub changes_made: String,
     pub commit_message: String,
@@ -581,6 +582,7 @@ pub struct InlinedDataAppend {
     pub schema_version: i64,
     pub schema: TableSchema,
     pub batches: Vec<RecordBatch>,
+    pub column_stats: Vec<FileColumnStats>,
     pub row_ids: Option<Vec<i64>>,
     pub rows_appended: i64,
 }

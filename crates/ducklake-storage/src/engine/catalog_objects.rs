@@ -47,6 +47,7 @@ pub struct CreateTableWithInlinedDataCommit {
     pub table_id: ducklake_catalog::TableId,
     pub expected_snapshot: ducklake_catalog::SnapshotId,
     pub batches: Vec<RecordBatch>,
+    pub column_stats: Vec<ducklake_catalog::FileColumnStats>,
     pub rows_inserted: i64,
 }
 

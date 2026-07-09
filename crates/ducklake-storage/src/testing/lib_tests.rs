@@ -696,6 +696,7 @@ fn table_change_commit_plan_reserves_file_id_for_inlined_only_appends() {
             by_field_id: HashMap::new(),
         },
         batches: vec![one_row_batch()],
+        column_stats: Vec::new(),
         row_ids: None,
         rows_appended: 1,
     }];
@@ -727,6 +728,7 @@ fn table_change_commit_plan_preserves_inlined_row_ids_without_allocating() {
             by_field_id: HashMap::new(),
         },
         batches: vec![one_row_batch()],
+        column_stats: Vec::new(),
         row_ids: Some(vec![900]),
         rows_appended: 1,
     }];
@@ -755,6 +757,7 @@ fn table_change_commit_plan_validates_inlined_append_rows() {
             by_field_id: HashMap::new(),
         },
         batches: Vec::new(),
+        column_stats: Vec::new(),
         row_ids: Some(vec![1]),
         rows_appended: 1,
     }];
@@ -1816,6 +1819,7 @@ fn create_table_with_inlined_data_plan_allocates_snapshot_without_file_id() {
         table_id: TableId(40),
         expected_snapshot: SnapshotId(7),
         batches: vec![three_row_int32_batch("value")],
+        column_stats: Vec::new(),
         rows_inserted: 3,
     };
 
@@ -1854,6 +1858,7 @@ fn create_table_with_inlined_data_plan_rejects_conflicts_and_missing_registry() 
         table_id: TableId(40),
         expected_snapshot: SnapshotId(7),
         batches: vec![three_row_int32_batch("value")],
+        column_stats: Vec::new(),
         rows_inserted: 3,
     };
 

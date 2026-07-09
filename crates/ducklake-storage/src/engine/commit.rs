@@ -1024,6 +1024,55 @@ fn planned_table_column_stats_append_update<'a>(
     }
 }
 
+fn inlined_column_stats_append_file(
+    table_id: TableId,
+    expected_snapshot: SnapshotId,
+    rows_appended: i64,
+    column_stats: &[ducklake_catalog::FileColumnStats],
+) -> Option<AppendFile> {
+    if column_stats.is_empty() {
+        return None;
+    }
+    Some(AppendFile {
+        table_id,
+        expected_snapshot,
+        data_file_id: ducklake_catalog::DataFileId(0),
+        begin_snapshot: None,
+        path: String::new(),
+        path_is_relative: true,
+        record_count: rows_appended,
+        file_size_bytes: 0,
+        footer_size: None,
+        row_id_start: None,
+        explicit_row_ids: false,
+        column_stats: column_stats.to_vec(),
+        variant_stats: Vec::new(),
+        partition_id: None,
+        partition_values: Vec::new(),
+        encryption_key: None,
+        mapping_id: None,
+        partial_max: None,
+    })
+}
+
+fn inlined_append_column_stats_files(
+    table_id: TableId,
+    expected_snapshot: SnapshotId,
+    appends: impl IntoIterator<Item = (i64, Vec<ducklake_catalog::FileColumnStats>)>,
+) -> Vec<AppendFile> {
+    appends
+        .into_iter()
+        .filter_map(|(rows_appended, column_stats)| {
+            inlined_column_stats_append_file(
+                table_id,
+                expected_snapshot,
+                rows_appended,
+                &column_stats,
+            )
+        })
+        .collect()
+}
+
 #[cfg(any(feature = "sqlite", feature = "duckdb", test))]
 fn apply_table_column_stats_append_sync<'tx, O>(
     ops: &O,
@@ -4729,6 +4778,17 @@ where
     )?;
     let batch_insert = planned_inlined_append_batch_insert(append, &plan);
     insert_planned_inlined_batches_sync(ops, tx, &[batch_insert])?;
+    let column_stats_files = inlined_append_column_stats_files(
+        append.table_id,
+        SnapshotId(ids.snapshot_id),
+        [(append.rows_appended, append.column_stats.clone())],
+    );
+    let column_stats = planned_table_column_stats_append_update(
+        append.table_id,
+        SnapshotId(ids.snapshot_id),
+        &column_stats_files,
+    );
+    apply_table_column_stats_append_sync(ops, tx, column_stats)?;
 
     let snapshot_id = finish_snapshot_commit_sync(
         ops,
@@ -4820,6 +4880,20 @@ where
         new_snapshot,
     )?;
     insert_planned_inlined_batches_sync(ops, tx, &batch_inserts)?;
+    let inlined_column_stats_files = inlined_append_column_stats_files(
+        changes.table_id,
+        SnapshotId(ids.snapshot_id),
+        changes
+            .inlined_data_appends
+            .iter()
+            .map(|append| (append.rows_appended, append.column_stats.clone())),
+    );
+    let inlined_column_stats = planned_table_column_stats_append_update(
+        changes.table_id,
+        SnapshotId(ids.snapshot_id),
+        &inlined_column_stats_files,
+    );
+    apply_table_column_stats_append_sync(ops, tx, inlined_column_stats)?;
 
     insert_planned_delete_files_sync(ops, tx, &changes.delete_files, new_snapshot)?;
     let inlined_mutations = planned_table_change_inlined_mutations(changes, ids, &snapshot_plan);
@@ -5141,6 +5215,17 @@ where
         plan.catalog.new_snapshot,
     );
     insert_planned_inlined_batches_sync(ops, tx, &[batch_insert])?;
+    let column_stats_files = inlined_append_column_stats_files(
+        create.table_id,
+        SnapshotId(plan.catalog.new_snapshot),
+        [(plan.total_record_count, create.column_stats.clone())],
+    );
+    let column_stats = planned_table_column_stats_append_update(
+        create.table_id,
+        SnapshotId(plan.catalog.new_snapshot),
+        &column_stats_files,
+    );
+    apply_table_column_stats_append_sync(ops, tx, column_stats)?;
     let snapshot_id =
         finish_snapshot_commit_sync(ops, tx, catalog_object_snapshot_commit(&plan.catalog))?;
     let stats =
@@ -7061,6 +7146,17 @@ where
         plan.catalog.new_snapshot,
     );
     insert_planned_inlined_batches_async(ops, tx, &[batch_insert]).await?;
+    let column_stats_files = inlined_append_column_stats_files(
+        create.table_id,
+        SnapshotId(plan.catalog.new_snapshot),
+        [(plan.total_record_count, create.column_stats.clone())],
+    );
+    let column_stats = planned_table_column_stats_append_update(
+        create.table_id,
+        SnapshotId(plan.catalog.new_snapshot),
+        &column_stats_files,
+    );
+    apply_table_column_stats_append_async(ops, tx, column_stats).await?;
     let snapshot_id =
         finish_snapshot_commit_async(ops, tx, catalog_object_snapshot_commit(&plan.catalog))
             .await?;
@@ -7626,6 +7722,17 @@ where
     )?;
     let batch_insert = planned_inlined_append_batch_insert(append, &plan);
     insert_planned_inlined_batches_async(ops, tx, &[batch_insert]).await?;
+    let column_stats_files = inlined_append_column_stats_files(
+        append.table_id,
+        SnapshotId(ids.snapshot_id),
+        [(append.rows_appended, append.column_stats.clone())],
+    );
+    let column_stats = planned_table_column_stats_append_update(
+        append.table_id,
+        SnapshotId(ids.snapshot_id),
+        &column_stats_files,
+    );
+    apply_table_column_stats_append_async(ops, tx, column_stats).await?;
 
     let snapshot_id = finish_snapshot_commit_async(
         ops,
@@ -7730,6 +7837,20 @@ where
         new_snapshot,
     )?;
     insert_planned_inlined_batches_async(ops, tx, &batch_inserts).await?;
+    let inlined_column_stats_files = inlined_append_column_stats_files(
+        changes.table_id,
+        SnapshotId(ids.snapshot_id),
+        changes
+            .inlined_data_appends
+            .iter()
+            .map(|append| (append.rows_appended, append.column_stats.clone())),
+    );
+    let inlined_column_stats = planned_table_column_stats_append_update(
+        changes.table_id,
+        SnapshotId(ids.snapshot_id),
+        &inlined_column_stats_files,
+    );
+    apply_table_column_stats_append_async(ops, tx, inlined_column_stats).await?;
 
     insert_planned_delete_files_async(ops, tx, &changes.delete_files, new_snapshot).await?;
     let inlined_mutations = planned_table_change_inlined_mutations(changes, ids, &snapshot_plan);

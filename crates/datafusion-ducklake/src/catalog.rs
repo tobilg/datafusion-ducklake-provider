@@ -1230,6 +1230,7 @@ where
                     }
                     StagedCreateTableData::Inlined {
                         batches,
+                        column_stats,
                         rows_inserted,
                     } => {
                         let create = CreateTableWithInlinedDataCommit {
@@ -1237,6 +1238,7 @@ where
                             table_id,
                             expected_snapshot: latest.snapshot_id,
                             batches,
+                            column_stats,
                             rows_inserted,
                         };
                         match backend.commit_create_table_with_inlined_data(create).await {
