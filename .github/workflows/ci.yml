@@ -354,10 +354,12 @@ jobs:
 
           crate_version_exists() {
             local crate="$1"
+            local status
             if scripts/check-crate-version.sh "$crate" "$version"; then
               return 0
+            else
+              status="$?"
             fi
-            local status="$?"
             if [[ "$status" -eq 1 ]]; then
               return 1
             fi
