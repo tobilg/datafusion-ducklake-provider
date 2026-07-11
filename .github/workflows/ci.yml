@@ -184,7 +184,7 @@ jobs:
             target/ducklake-test-timings
           if-no-files-found: ignore
 
-  feature-powerset:
+  feature-checks:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -215,14 +215,6 @@ jobs:
         run: cargo check --workspace --no-default-features --features ducklake-storage/postgres,ducklake-storage/quack,datafusion-ducklake-provider/postgres,datafusion-ducklake-provider/quack,datafusion-ducklake-cli/postgres,datafusion-ducklake-cli/quack
       - name: Check remote-only native dependencies
         run: scripts/check-remote-native-deps.sh
-      - name: Install cargo-hack
-        run: cargo install cargo-hack --locked
-      - name: Check ducklake-storage non-DuckDB feature powerset
-        run: cargo hack --package ducklake-storage --feature-powerset --exclude-features duckdb,embedded check
-      - name: Check datafusion-ducklake-provider non-embedded feature powerset
-        run: cargo hack --package datafusion-ducklake-provider --feature-powerset --exclude-features duckdb,embedded check
-      - name: Check datafusion-ducklake-cli non-embedded feature powerset
-        run: cargo hack --package datafusion-ducklake-cli --feature-powerset --exclude-features duckdb,embedded,all-backends check
       - name: Check targeted embedded feature sets
         run: |
           cargo check -p ducklake-storage --no-default-features --features embedded
@@ -230,6 +222,36 @@ jobs:
           cargo check -p datafusion-ducklake-provider --no-default-features --features duckdb
           cargo check -p datafusion-ducklake-cli --no-default-features --features embedded
           cargo check -p datafusion-ducklake-cli --no-default-features --features all-backends
+
+  feature-powerset:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        crate:
+          - package: ducklake-storage
+            exclude_features: duckdb,embedded
+          - package: datafusion-ducklake-provider
+            exclude_features: duckdb,embedded
+          - package: datafusion-ducklake-cli
+            exclude_features: duckdb,embedded,all-backends
+        partition: ["1/4", "2/4", "3/4", "4/4"]
+    name: feature-powerset (${{ matrix.crate.package }} ${{ matrix.partition }})
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install cargo-hack
+        run: cargo install cargo-hack --locked
+      - name: Check ${{ matrix.crate.package }} feature powerset shard ${{ matrix.partition }}
+        run: |
+          cargo hack \
+            --package "${{ matrix.crate.package }}" \
+            --feature-powerset \
+            --exclude-features "${{ matrix.crate.exclude_features }}" \
+            --partition "${{ matrix.partition }}" \
+            check
 
   docs-examples:
     runs-on: ubuntu-latest
@@ -270,6 +292,7 @@ jobs:
       - local-oracle
       - postgres-minio
       - quack-live
+      - feature-checks
       - feature-powerset
       - docs-examples
       - dependency-audit
