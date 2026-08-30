@@ -431,13 +431,11 @@ jobs:
           shared-key: native
           cache-bin: false
           save-if: false
-      - name: Check targeted embedded feature sets
-        run: |
-          cargo check -p ducklake-storage --no-default-features --features embedded
-          cargo check -p datafusion-ducklake-provider --no-default-features --features embedded
-          cargo check -p datafusion-ducklake-provider --no-default-features --features duckdb
-          cargo check -p datafusion-ducklake-cli --no-default-features --features embedded
-          cargo check -p datafusion-ducklake-cli --no-default-features --features all-backends
+      - name: Check embedded feature set
+        run: >-
+          cargo check --workspace --no-default-features
+          --features
+          ducklake-storage/embedded,datafusion-ducklake-provider/embedded,datafusion-ducklake-cli/embedded
 
   feature-powerset:
     needs: preflight
