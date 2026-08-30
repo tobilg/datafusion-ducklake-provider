@@ -170,7 +170,9 @@ falls back to exact `cargo test` filters otherwise. Set
 `DUCKLAKE_TEST_PARALLELISM` to bound concurrent shards; the default is `2`.
 Install nextest locally with `cargo install cargo-nextest --locked` when you
 want CI-equivalent scheduling. CI downloads a checksummed prebuilt nextest
-binary instead of compiling the test runner in every matrix job.
+binary instead of compiling the test runner in every matrix job. Four isolated
+producers build the standard and S3 nextest archives once per oracle suite; the
+behavior shards run from those archives without recompiling the suite.
 The behavior-family shards are:
 
 ```sh
@@ -186,6 +188,17 @@ scripts/run-oracle-shard.sh duckdb_oracle s3
 Use `duckdb_file_oracle` as the first argument for the equivalent DuckDB-file
 catalog shards. Use `scripts/run-oracle-shard.sh <suite> list` to print current
 shard counts.
+
+To reproduce the archive-based CI path locally:
+
+```sh
+scripts/build-oracle-archive.py \
+  duckdb_file_oracle standard \
+  target/oracle-archives/duckdb_file_oracle-standard.tar.zst \
+  --target-dir target/oracle-build
+DUCKLAKE_NEXTEST_ARCHIVE_FILE=target/oracle-archives/duckdb_file_oracle-standard.tar.zst \
+  scripts/run-oracle-shard.sh duckdb_file_oracle read
+```
 
 Test timing JSON is written to `target/ducklake-test-timings/`, and full logs
 are written to `target/ducklake-test-logs/`. Passing command output is compact

@@ -264,11 +264,13 @@ GitHub Actions runs the same scripts used locally, split into independent jobs:
 |---|---|
 | `quick` | `cargo fmt --check` and `scripts/test-fast.sh --jobs 2`. |
 | `upstream-direct` | `scripts/test-upstream-direct.sh --jobs 1` with the upstream corpus required. |
-| `local-oracle` | Matrix over `duckdb_oracle` and `duckdb_file_oracle` times the seven behavior shards. Installs DuckDB CLI and a checksummed prebuilt `cargo-nextest`, then runs one shard per job. |
+| `build-local-oracle` | Four parallel producers build one isolated nextest archive for each suite/feature family and upload them for the shard jobs. |
+| `local-oracle` | Matrix over `duckdb_oracle` and `duckdb_file_oracle` times the seven behavior shards. Downloads the matching nextest archive, installs DuckDB CLI and a checksummed prebuilt `cargo-nextest`, then runs one shard without recompiling it. |
 | `postgres-minio` | Installs DuckDB CLI, verifies DuckDB remote extensions, then runs `scripts/test-live-postgres-minio.sh --jobs 1`. |
 | `quack-live` | Installs DuckDB CLI, verifies the Quack extension, then runs `scripts/test-live-quack.sh --jobs 1`. |
-| `feature-powerset` | Empty feature builds, remote-only build, native-dependency guard, `cargo hack` powersets, and targeted embedded feature checks. |
-| `docs-examples` | Package-layout and publish dry-run checks. |
+| `feature-checks` | Empty, all-backend, remote-only, and targeted embedded feature checks plus Clippy and the native-dependency guard. |
+| `feature-powerset` | Four `cargo hack` feature-powerset partitions for each workspace binary/library crate. |
+| `docs-examples` | Documentation hygiene and publish dry-run checks. |
 | `compatibility` | Depends on all other jobs, downloads their artifacts, validates artifacts exist, then runs `scripts/test-coverage-only.sh --jobs 1` with the 90% oracle threshold. |
 | `publish-crates` | Runs only for `v*` tags after `compatibility`; verifies the tag version matches all crate versions and publishes `ducklake-catalog`, `ducklake-storage`, `datafusion-ducklake-provider`, then `datafusion-ducklake-cli` to crates.io. |
 
@@ -281,10 +283,14 @@ Publishing requires the repository secret `CARGO_REGISTRY_TOKEN`. The publish
 job is idempotent per crate version: already-published crates are skipped, and
 dependent crates wait until lower-level crate versions are visible on crates.io.
 
-CI caches Cargo registry/git data and compiled dependency artifacts. Cache keys
-are shared by compatible feature families rather than individual test shards,
-and only default-branch pushes save new entries. The workflow intentionally does
-not run `cargo clean`.
+CI uses four bounded cache families: `core`, `native`, and `remote` retain
+compiled dependency artifacts, while `cargo-downloads` retains registry/git
+downloads only. Four isolated oracle producers compile the two suites' standard
+and S3 feature families in parallel. The 14 shard jobs consume those same-run
+nextest artifacts instead of recompiling or restoring target caches. Only
+one designated job writes each immutable cache family, and only on
+default-branch pushes; all other compatible jobs are restore-only. The workflow
+intentionally does not run `cargo clean`.
 
 ## Guardrails
 

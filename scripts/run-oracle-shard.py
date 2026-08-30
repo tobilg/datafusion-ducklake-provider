@@ -52,6 +52,12 @@ def parse_args() -> argparse.Namespace:
         default=os.environ.get("DUCKLAKE_NEXTEST_PROFILE", "oracle-local"),
     )
     parser.add_argument(
+        "--archive-file",
+        type=Path,
+        default=os.environ.get("DUCKLAKE_NEXTEST_ARCHIVE_FILE"),
+        help="Run from this nextest archive instead of compiling the suite.",
+    )
+    parser.add_argument(
         "--verbose",
         action="store_true",
         default=os.environ.get("DUCKLAKE_TEST_VERBOSE", "0") == "1",
@@ -206,7 +212,22 @@ def command_prefix_for_suite(suite: str, shard: str) -> list[str]:
     return command
 
 
-def nextest_prefix_for_suite(suite: str, shard: str, profile: str) -> list[str]:
+def nextest_prefix_for_suite(
+    suite: str,
+    shard: str,
+    profile: str,
+    archive_file: Path | None = None,
+) -> list[str]:
+    if archive_file is not None:
+        return [
+            "cargo",
+            "nextest",
+            "run",
+            "--archive-file",
+            str(archive_file),
+            "--profile",
+            profile,
+        ]
     command = ["cargo", "nextest", "run", "-p", "datafusion-ducklake-provider"]
     features = features_for_suite(suite, shard)
     if features:
@@ -224,9 +245,16 @@ def choose_runner(requested: str) -> str:
     return requested
 
 
-def run_nextest(suite: str, shard: str, tests: list[str], profile: str, verbose: bool) -> int:
+def run_nextest(
+    suite: str,
+    shard: str,
+    tests: list[str],
+    profile: str,
+    verbose: bool,
+    archive_file: Path | None = None,
+) -> int:
     regex = "^(?:" + "|".join(re.escape(test) for test in tests) + ")$"
-    command = nextest_prefix_for_suite(suite, shard, profile)
+    command = nextest_prefix_for_suite(suite, shard, profile, archive_file)
     command.extend(["-E", f"test(/{regex}/)"])
     if verbose:
         print("+ " + " ".join(command))
@@ -271,7 +299,24 @@ def main() -> int:
     )
     runner = choose_runner(args.runner)
     if runner == "nextest":
-        return run_nextest(args.suite, args.shard, selected, args.nextest_profile, args.verbose)
+        archive_file = args.archive_file
+        if archive_file is not None:
+            if not archive_file.is_absolute():
+                archive_file = ROOT_DIR / archive_file
+            if not archive_file.is_file():
+                print(f"nextest archive does not exist: {archive_file}", file=sys.stderr)
+                return 2
+        return run_nextest(
+            args.suite,
+            args.shard,
+            selected,
+            args.nextest_profile,
+            args.verbose,
+            archive_file,
+        )
+    if args.archive_file is not None:
+        print("--archive-file requires the nextest runner", file=sys.stderr)
+        return 2
     return run_cargo(args.suite, args.shard, selected, args.verbose)
 
 

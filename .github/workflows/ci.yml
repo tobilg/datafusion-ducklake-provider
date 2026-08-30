@@ -20,9 +20,9 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          shared-key: quick
+          shared-key: core
           cache-bin: false
-          save-if: ${{ github.event_name == 'push' && github.ref_name == github.event.repository.default_branch }}
+          save-if: false
       - name: Check formatting
         run: cargo fmt --check
       - name: Run quick test tier
@@ -47,9 +47,9 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          shared-key: upstream-direct
+          shared-key: core
           cache-bin: false
-          save-if: ${{ github.event_name == 'push' && github.ref_name == github.event.repository.default_branch }}
+          save-if: false
       - name: Run direct upstream sqllogictest tier
         env:
           DUCKLAKE_UPSTREAM_TEST_REQUIRED: "1"
@@ -64,7 +64,50 @@ jobs:
             target/ducklake-test-timings
           if-no-files-found: ignore
 
+  build-local-oracle:
+    name: build-local-oracle (${{ matrix.suite }}, ${{ matrix.feature_family }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [duckdb_oracle, duckdb_file_oracle]
+        feature_family: [standard, s3]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: ${{ matrix.suite == 'duckdb_file_oracle' && 'native' || 'core' }}
+          cache-bin: false
+          # The S3 build is the feature superset and sole writer for each
+          # family, avoiding races to save one immutable cache key.
+          save-if: ${{ github.event_name == 'push' && github.ref_name == github.event.repository.default_branch && matrix.feature_family == 's3' }}
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@742a3317eac7bd62f91cd888b4eead5e784ba833 # v2.87.1
+        with:
+          tool: cargo-nextest
+          fallback: none
+      - name: Build oracle archive
+        run: >-
+          scripts/build-oracle-archive.py
+          ${{ matrix.suite }}
+          ${{ matrix.feature_family }}
+          target/oracle-archives/${{ matrix.suite }}-${{ matrix.feature_family }}.tar.zst
+          --target-dir target/oracle-build
+      - name: Upload oracle archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: local-oracle-${{ matrix.suite }}-${{ matrix.feature_family }}-archive
+          path: target/oracle-archives/${{ matrix.suite }}-${{ matrix.feature_family }}.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
   local-oracle:
+    needs: build-local-oracle
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -83,14 +126,6 @@ jobs:
         with:
           submodules: true
       - uses: dtolnay/rust-toolchain@stable
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          # Shards share one cache per suite and feature family. Keeping S3
-          # separate lets its additional object-store dependencies be saved.
-          shared-key: local-oracle-${{ matrix.suite }}-${{ matrix.shard == 's3' && 's3' || 'standard' }}
-          cache-bin: false
-          save-if: ${{ github.event_name == 'push' && github.ref_name == github.event.repository.default_branch }}
       - name: Install DuckDB CLI
         run: scripts/install-duckdb-cli.sh
       - name: Install cargo-nextest
@@ -98,12 +133,18 @@ jobs:
         with:
           tool: cargo-nextest
           fallback: none
+      - name: Download oracle archive
+        uses: actions/download-artifact@v7
+        with:
+          name: local-oracle-${{ matrix.suite }}-${{ matrix.shard == 's3' && 's3' || 'standard' }}-archive
+          path: target/oracle-archives
       - name: Verify DuckDB oracle extension
         run: duckdb -no-init -batch -c "INSTALL ducklake; LOAD ducklake;"
       - name: Run local oracle shard
         env:
           DUCKLAKE_TEST_RUNNER: nextest
           DUCKLAKE_NEXTEST_PROFILE: oracle-local
+          DUCKLAKE_NEXTEST_ARCHIVE_FILE: target/oracle-archives/${{ matrix.suite }}-${{ matrix.shard == 's3' && 's3' || 'standard' }}.tar.zst
           # Fail (instead of silently skipping) if the DuckDB oracle is missing.
           DUCKLAKE_REQUIRE_ORACLE: "1"
         run: scripts/run-oracle-shard.sh ${{ matrix.suite }} ${{ matrix.shard }}
@@ -127,8 +168,9 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          shared-key: postgres-minio
+          shared-key: remote
           cache-bin: false
+          # Sole writer for the shared remote cache family.
           save-if: ${{ github.event_name == 'push' && github.ref_name == github.event.repository.default_branch }}
       - name: Install DuckDB CLI
         run: scripts/install-duckdb-cli.sh
@@ -160,9 +202,9 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          shared-key: quack-live
+          shared-key: remote
           cache-bin: false
-          save-if: ${{ github.event_name == 'push' && github.ref_name == github.event.repository.default_branch }}
+          save-if: false
       - name: Install DuckDB CLI
         run: scripts/install-duckdb-cli.sh
       - name: Verify DuckDB Quack extension
@@ -189,9 +231,9 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          shared-key: feature-checks
+          shared-key: native
           cache-bin: false
-          save-if: ${{ github.event_name == 'push' && github.ref_name == github.event.repository.default_branch }}
+          save-if: false
       - name: Check empty feature sets
         run: |
           cargo clippy -p ducklake-storage --no-default-features --all-targets -- -D warnings
@@ -246,10 +288,10 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          # Partitions for one crate share most compiled dependencies.
-          shared-key: feature-powerset-${{ matrix.crate.package }}
+          shared-key: cargo-downloads
+          cache-targets: false
           cache-bin: false
-          save-if: ${{ github.event_name == 'push' && github.ref_name == github.event.repository.default_branch }}
+          save-if: false
       - name: Install cargo-hack
         uses: taiki-e/install-action@742a3317eac7bd62f91cd888b4eead5e784ba833 # v2.87.1
         with:
@@ -274,8 +316,10 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          shared-key: docs-examples
+          shared-key: cargo-downloads
+          cache-targets: false
           cache-bin: false
+          # Sole writer for registry/git downloads.
           save-if: ${{ github.event_name == 'push' && github.ref_name == github.event.repository.default_branch }}
       - name: Check documentation hygiene
         run: scripts/check-docs.sh
@@ -316,6 +360,7 @@ jobs:
       - name: Download test artifacts
         uses: actions/download-artifact@v7
         with:
+          pattern: "*-artifacts"
           path: target/ducklake-ci-artifacts
       - name: Validate test artifacts
         run: |
