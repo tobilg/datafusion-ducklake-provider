@@ -67,17 +67,17 @@ DUCKLAKE_UPSTREAM_TEST_REQUIRED=1 scripts/check-ducklake-upstream-test-corpus.sh
 
 That check verifies the upstream corpus is present, fully classified by
 `scripts/ducklake-upstream-test-manifest.py`, and has not drifted away from the
-current pinned compatibility baseline. By default it requires exactly 475
+current pinned compatibility baseline. By default it requires exactly 483
 sqllogictest files and exact lane counts for the pinned `v1.5-variegata`
 submodules:
 
 ```text
 duckdb_extension_reference=139
-live_backend_oracle=2
+live_backend_oracle=3
 mixed_oracle_candidate=0
-provider_read_oracle=153
+provider_read_oracle=159
 unsupported_or_fail_closed=23
-write_maintenance_oracle=158
+write_maintenance_oracle=159
 ```
 
 The exact file count can be overridden or disabled with
@@ -313,10 +313,10 @@ Current direct profile coverage:
 
 | Profile | Direct files |
 |---|---|
-| `sqlite-local` | all 475 upstream sqllogictest files, with block-level strict skip accounting |
-| `duckdb-file` | all 475 upstream sqllogictest files, with block-level strict skip accounting |
-| `postgres-minio` | all 475 upstream sqllogictest files when the live profile is available |
-| `quack-live` | all 475 upstream sqllogictest files when the live profile is available |
+| `sqlite-local` | all 483 upstream sqllogictest files, with block-level strict skip accounting |
+| `duckdb-file` | all 483 upstream sqllogictest files, with block-level strict skip accounting |
+| `postgres-minio` | all 483 upstream sqllogictest files when the live profile is available |
+| `quack-live` | all 483 upstream sqllogictest files when the live profile is available |
 
 Set `DUCKLAKE_UPSTREAM_TEST_ROOT` when the upstream DuckLake checkout is not at
 `external-projects/ducklake/test`. Setting `DUCKLAKE_UPSTREAM_SQLLOGIC_FILES`

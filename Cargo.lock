@@ -1367,7 +1367,7 @@ checksum = "a88fd985bc0550c36f557db69543cc9d6393b1509783520b30e902f23c555da6"
 
 [[package]]
 name = "datafusion-ducklake-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "datafusion-ducklake-provider",
@@ -1379,7 +1379,7 @@ dependencies = [
 
 [[package]]
 name = "datafusion-ducklake-provider"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1907,7 +1907,7 @@ dependencies = [
 
 [[package]]
 name = "ducklake-catalog"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "thiserror",
@@ -1915,7 +1915,7 @@ dependencies = [
 
 [[package]]
 name = "ducklake-storage"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "arrow 59.2.0",
  "arrow-schema 59.2.0",
