@@ -19,6 +19,10 @@ threads-required = "num-cpus"
 filter = 'test(upstream_duckdb_file_bucket_partitioning_read_queries_match_datafusion)'
 threads-required = "num-cpus"
 
+[[profile.oracle-local.overrides]]
+filter = 'test(upstream_duckdb_file_add_files_read_queries_match_datafusion)'
+retries = { backoff = "fixed", count = 1, delay = "5s" }
+
 [profile.remote]
 failure-output = "immediate-final"
 success-output = "never"

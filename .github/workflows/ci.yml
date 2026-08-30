@@ -17,14 +17,12 @@ jobs:
         with:
           submodules: true
       - uses: dtolnay/rust-toolchain@stable
-      - name: Cache cargo
-        uses: actions/cache@v6
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target/ducklake-fixtures
-          key: ${{ runner.os }}-quick-${{ hashFiles('Cargo.lock') }}
+          shared-key: quick
+          cache-bin: false
+          save-if: ${{ github.event_name == 'push' && github.ref_name == github.event.repository.default_branch }}
       - name: Check formatting
         run: cargo fmt --check
       - name: Run quick test tier
@@ -46,14 +44,12 @@ jobs:
         with:
           submodules: true
       - uses: dtolnay/rust-toolchain@stable
-      - name: Cache cargo
-        uses: actions/cache@v6
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target/ducklake-fixtures
-          key: ${{ runner.os }}-upstream-direct-${{ hashFiles('Cargo.lock') }}
+          shared-key: upstream-direct
+          cache-bin: false
+          save-if: ${{ github.event_name == 'push' && github.ref_name == github.event.repository.default_branch }}
       - name: Run direct upstream sqllogictest tier
         env:
           DUCKLAKE_UPSTREAM_TEST_REQUIRED: "1"
@@ -87,18 +83,21 @@ jobs:
         with:
           submodules: true
       - uses: dtolnay/rust-toolchain@stable
-      - name: Cache cargo
-        uses: actions/cache@v6
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target/ducklake-fixtures
-          key: ${{ runner.os }}-${{ matrix.suite }}-${{ matrix.shard }}-${{ hashFiles('Cargo.lock') }}
+          # Shards share one cache per suite and feature family. Keeping S3
+          # separate lets its additional object-store dependencies be saved.
+          shared-key: local-oracle-${{ matrix.suite }}-${{ matrix.shard == 's3' && 's3' || 'standard' }}
+          cache-bin: false
+          save-if: ${{ github.event_name == 'push' && github.ref_name == github.event.repository.default_branch }}
       - name: Install DuckDB CLI
         run: scripts/install-duckdb-cli.sh
       - name: Install cargo-nextest
-        run: cargo install cargo-nextest --locked
+        uses: taiki-e/install-action@742a3317eac7bd62f91cd888b4eead5e784ba833 # v2.87.1
+        with:
+          tool: cargo-nextest
+          fallback: none
       - name: Verify DuckDB oracle extension
         run: duckdb -no-init -batch -c "INSTALL ducklake; LOAD ducklake;"
       - name: Run local oracle shard
@@ -125,14 +124,12 @@ jobs:
         with:
           submodules: true
       - uses: dtolnay/rust-toolchain@stable
-      - name: Cache cargo
-        uses: actions/cache@v6
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target/ducklake-fixtures
-          key: ${{ runner.os }}-postgres-minio-${{ hashFiles('Cargo.lock') }}
+          shared-key: postgres-minio
+          cache-bin: false
+          save-if: ${{ github.event_name == 'push' && github.ref_name == github.event.repository.default_branch }}
       - name: Install DuckDB CLI
         run: scripts/install-duckdb-cli.sh
       - name: Verify DuckDB remote oracle extensions
@@ -160,14 +157,12 @@ jobs:
         with:
           submodules: true
       - uses: dtolnay/rust-toolchain@stable
-      - name: Cache cargo
-        uses: actions/cache@v6
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target/ducklake-fixtures
-          key: ${{ runner.os }}-quack-live-${{ hashFiles('Cargo.lock') }}
+          shared-key: quack-live
+          cache-bin: false
+          save-if: ${{ github.event_name == 'push' && github.ref_name == github.event.repository.default_branch }}
       - name: Install DuckDB CLI
         run: scripts/install-duckdb-cli.sh
       - name: Verify DuckDB Quack extension
@@ -191,6 +186,12 @@ jobs:
         with:
           submodules: true
       - uses: dtolnay/rust-toolchain@stable
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: feature-checks
+          cache-bin: false
+          save-if: ${{ github.event_name == 'push' && github.ref_name == github.event.repository.default_branch }}
       - name: Check empty feature sets
         run: |
           cargo clippy -p ducklake-storage --no-default-features --all-targets -- -D warnings
@@ -242,8 +243,18 @@ jobs:
         with:
           submodules: true
       - uses: dtolnay/rust-toolchain@stable
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          # Partitions for one crate share most compiled dependencies.
+          shared-key: feature-powerset-${{ matrix.crate.package }}
+          cache-bin: false
+          save-if: ${{ github.event_name == 'push' && github.ref_name == github.event.repository.default_branch }}
       - name: Install cargo-hack
-        run: cargo install cargo-hack --locked
+        uses: taiki-e/install-action@742a3317eac7bd62f91cd888b4eead5e784ba833 # v2.87.1
+        with:
+          tool: cargo-hack
+          fallback: none
       - name: Check ${{ matrix.crate.package }} feature powerset shard ${{ matrix.partition }}
         run: |
           cargo hack \
@@ -260,10 +271,15 @@ jobs:
         with:
           submodules: true
       - uses: dtolnay/rust-toolchain@stable
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: docs-examples
+          cache-bin: false
+          save-if: ${{ github.event_name == 'push' && github.ref_name == github.event.repository.default_branch }}
       - name: Check documentation hygiene
         run: scripts/check-docs.sh
-      - name: Check package layout
-        run: scripts/check-package-layout.sh
+      # scripts/test-fast.sh already runs the full package-layout/example gate.
       - name: Check publish dry-run
         run: scripts/check-publish-dry-run.sh
 
@@ -272,15 +288,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - name: Cache cargo
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: ${{ runner.os }}-cargo-deny-${{ hashFiles('Cargo.lock') }}
       - name: Install cargo-deny
-        run: cargo install cargo-deny --locked
+        uses: taiki-e/install-action@742a3317eac7bd62f91cd888b4eead5e784ba833 # v2.87.1
+        with:
+          tool: cargo-deny
+          fallback: none
       - name: Check advisories, licenses, bans, and sources
         run: cargo deny check
 

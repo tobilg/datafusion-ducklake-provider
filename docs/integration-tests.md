@@ -169,7 +169,8 @@ falls back to exact `cargo test` filters otherwise. Set
 `DUCKLAKE_TEST_RUNNER=cargo` to force the fallback. Set
 `DUCKLAKE_TEST_PARALLELISM` to bound concurrent shards; the default is `2`.
 Install nextest locally with `cargo install cargo-nextest --locked` when you
-want CI-equivalent scheduling.
+want CI-equivalent scheduling. CI downloads a checksummed prebuilt nextest
+binary instead of compiling the test runner in every matrix job.
 The behavior-family shards are:
 
 ```sh

@@ -246,8 +246,8 @@ scripts/report-test-timings.py
 ```
 
 `target/ducklake-fixtures/` is the reserved cache location for immutable
-DuckDB-generated fixture data. It is cached in CI and can be cleared without
-deleting Cargo build artifacts:
+DuckDB-generated fixture data. The shipped tests do not currently populate it,
+and it can be cleared without deleting Cargo build artifacts:
 
 ```sh
 scripts/clear-ducklake-fixture-cache.sh
@@ -264,7 +264,7 @@ GitHub Actions runs the same scripts used locally, split into independent jobs:
 |---|---|
 | `quick` | `cargo fmt --check` and `scripts/test-fast.sh --jobs 2`. |
 | `upstream-direct` | `scripts/test-upstream-direct.sh --jobs 1` with the upstream corpus required. |
-| `local-oracle` | Matrix over `duckdb_oracle` and `duckdb_file_oracle` times the seven behavior shards. Installs DuckDB CLI and `cargo-nextest`, then runs one shard per job. |
+| `local-oracle` | Matrix over `duckdb_oracle` and `duckdb_file_oracle` times the seven behavior shards. Installs DuckDB CLI and a checksummed prebuilt `cargo-nextest`, then runs one shard per job. |
 | `postgres-minio` | Installs DuckDB CLI, verifies DuckDB remote extensions, then runs `scripts/test-live-postgres-minio.sh --jobs 1`. |
 | `quack-live` | Installs DuckDB CLI, verifies the Quack extension, then runs `scripts/test-live-quack.sh --jobs 1`. |
 | `feature-powerset` | Empty feature builds, remote-only build, native-dependency guard, `cargo hack` powersets, and targeted embedded feature checks. |
@@ -281,9 +281,10 @@ Publishing requires the repository secret `CARGO_REGISTRY_TOKEN`. The publish
 job is idempotent per crate version: already-published crates are skipped, and
 dependent crates wait until lower-level crate versions are visible on crates.io.
 
-Current cache entries include Cargo registry/git data and
-`target/ducklake-fixtures/`. The workflow intentionally does not run
-`cargo clean`.
+CI caches Cargo registry/git data and compiled dependency artifacts. Cache keys
+are shared by compatible feature families rather than individual test shards,
+and only default-branch pushes save new entries. The workflow intentionally does
+not run `cargo clean`.
 
 ## Guardrails
 
