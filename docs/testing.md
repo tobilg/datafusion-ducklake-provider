@@ -262,23 +262,26 @@ GitHub Actions runs the same scripts used locally, split into independent jobs:
 
 | Job | What it runs |
 |---|---|
-| `sqlite-tests` | `cargo fmt --check` followed by the default SQLite catalog, storage, provider, and CLI tests. The Cargo commands run serially to share build output without target-lock contention. |
-| `package-layout` | Package-content checks plus provider and CLI compilation across default, S3, Postgres, Quack, empty, and remote feature sets. |
+| `preflight` | Formatting, documentation hygiene, locked dependency fetch, package manifests/contents, dependency policy, and publish dry-run checks. Every expensive job depends on this short fail-fast gate. |
+| `sqlite-tests` | Default SQLite catalog, storage, provider, and CLI tests. The Cargo commands run serially to share build output without target-lock contention. |
+| `package-examples` | Provider and CLI compilation across default, S3, Postgres, Quack, empty, and remote feature sets. |
 | `upstream-direct` | `scripts/test-upstream-direct.sh --jobs 1` with the upstream corpus required. |
-| `build-local-oracle` | Four parallel producers build one isolated nextest archive for each suite/feature family and upload them for the shard jobs. |
-| `local-oracle` | Matrix over `duckdb_oracle` and `duckdb_file_oracle` times the seven behavior shards. Downloads the matching nextest archive, installs DuckDB CLI and a checksummed prebuilt `cargo-nextest`, then runs one shard without recompiling it. |
+| `build-duckdb-oracle` / `build-duckdb-file-oracle` | Each suite independently builds its standard and S3 nextest archives. A suite's shard matrix can start as soon as its own two archives are ready. |
+| `local-duckdb-oracle` / `local-duckdb-file-oracle` | Seven behavior shards per suite. Each downloads the matching nextest archive and runs without recompiling it. |
 | `postgres-minio` | Installs DuckDB CLI, verifies DuckDB remote extensions, then runs `scripts/test-live-postgres-minio.sh --jobs 1`. |
 | `quack-live` | Installs DuckDB CLI, verifies the Quack extension, then runs `scripts/test-live-quack.sh --jobs 1`. |
-| `feature-checks` | Empty, all-backend, remote-only, and targeted embedded feature checks plus Clippy and the native-dependency guard. |
+| `feature-lints` | Empty-feature and all-backend/all-target Clippy checks. |
+| `feature-remote` | Remote-only workspace compilation and the native-dependency guard. |
+| `feature-embedded` | Targeted embedded and DuckDB feature-set compilation. |
 | `feature-powerset` | Four `cargo hack` feature-powerset partitions for each workspace binary/library crate. |
-| `docs-examples` | Documentation hygiene and publish dry-run checks. |
-| `compatibility` | Depends on all other jobs, downloads their artifacts, validates artifacts exist, then runs `scripts/test-coverage-only.sh --jobs 1` with the 90% oracle threshold. |
+| `compatibility` | Depends on every validation branch, then runs `scripts/test-coverage-only.sh --jobs 1` with the 90% oracle threshold. |
 | `publish-crates` | Runs only for `v*` tags after `compatibility`; verifies the tag version matches all crate versions and publishes `ducklake-catalog`, `ducklake-storage`, `datafusion-ducklake-provider`, then `datafusion-ducklake-cli` to crates.io. |
 
 CI uploads `target/ducklake-test-logs/` and
-`target/ducklake-test-timings/` from each test job. The final compatibility job
-does not rerun the long backend suites; it validates artifacts and reruns only
-the coverage inventory/threshold check.
+`target/ducklake-test-timings/` from each test job for diagnostics. The final
+compatibility job does not download those logs or rerun the long backend suites;
+successful prerequisites are the gate, followed by the coverage
+inventory/threshold check.
 
 Publishing requires the repository secret `CARGO_REGISTRY_TOKEN`. The publish
 job is idempotent per crate version: already-published crates are skipped, and
@@ -286,12 +289,14 @@ dependent crates wait until lower-level crate versions are visible on crates.io.
 
 CI uses four bounded cache families: `core`, `native`, and `remote` retain
 compiled dependency artifacts, while `cargo-downloads` retains registry/git
-downloads only. Four isolated oracle producers compile the two suites' standard
-and S3 feature families in parallel. The 14 shard jobs consume those same-run
-nextest artifacts instead of recompiling or restoring target caches. Only
-one designated job writes each immutable cache family, and only on
-default-branch pushes; all other compatible jobs are restore-only. The workflow
-intentionally does not run `cargo clean`.
+downloads only. The preflight writes `cargo-downloads` before the expensive
+fan-out; the two S3 archive producers write the `core` and `native` families,
+and Postgres/MinIO writes `remote`. The four isolated oracle producers compile
+the two suites' standard and S3 feature families in parallel. The 14 shard jobs
+consume those same-run nextest artifacts instead of recompiling or restoring
+target caches. Cache writes occur only on default-branch pushes; all other
+compatible jobs are restore-only. The workflow intentionally does not run
+`cargo clean`.
 
 ## Guardrails
 

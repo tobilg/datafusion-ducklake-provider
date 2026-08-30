@@ -38,9 +38,11 @@ cargo check -p datafusion-ducklake-provider --no-default-features --features qua
 cargo check -p datafusion-ducklake-provider --no-default-features --features duckdb --example duckdb_file_catalog
 ```
 
-The package-layout gate runs the non-DuckDB example checks by default. The
-DuckDB-file example is checked separately to avoid making the lightweight
-package gate rebuild bundled DuckDB in constrained environments.
+The package-layout gate runs the manifest and non-DuckDB example checks by
+default. CI uses `--manifests-only` in its short preflight and
+`--examples-only` in a parallel compilation job. The DuckDB-file example is
+checked separately to avoid making this gate rebuild bundled DuckDB in
+constrained environments.
 
 ## Upstream DuckLake Test Corpus
 
@@ -170,9 +172,10 @@ falls back to exact `cargo test` filters otherwise. Set
 `DUCKLAKE_TEST_PARALLELISM` to bound concurrent shards; the default is `2`.
 Install nextest locally with `cargo install cargo-nextest --locked` when you
 want CI-equivalent scheduling. CI downloads a checksummed prebuilt nextest
-binary instead of compiling the test runner in every matrix job. Four isolated
-producers build the standard and S3 nextest archives once per oracle suite; the
-behavior shards run from those archives without recompiling the suite.
+binary instead of compiling the test runner in every matrix job. Each oracle
+suite has independent standard and S3 archive producers, so its behavior shards
+can start without waiting for the other suite to compile. The shards run from
+those archives without recompiling the suite.
 The behavior-family shards are:
 
 ```sh
@@ -211,9 +214,9 @@ scripts/report-test-timings.py
 scripts/clear-ducklake-fixture-cache.sh
 ```
 
-CI uploads the log and timing directories for each tier/shard job. The final
-compatibility job downloads those artifacts, verifies that at least one artifact
-file exists, and then runs the coverage threshold check without rerunning the
+CI uploads the log and timing directories for each tier/shard job as diagnostic
+artifacts. The final compatibility job relies on the explicit job dependencies
+and runs the coverage threshold check without downloading logs or rerunning the
 long backend suites.
 
 Run only the coverage inventory without executing the long backend suites:

@@ -10,7 +10,41 @@ permissions:
   contents: read
 
 jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cache Cargo downloads
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: cargo-downloads
+          cache-targets: false
+          cache-bin: false
+          # Sole writer for registry/git downloads.
+          save-if: ${{ github.event_name == 'push' && github.ref_name == github.event.repository.default_branch }}
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@742a3317eac7bd62f91cd888b4eead5e784ba833 # v2.87.1
+        with:
+          tool: cargo-deny
+          fallback: none
+      - name: Check formatting
+        run: cargo fmt --check
+      - name: Check documentation hygiene
+        run: scripts/check-docs.sh
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
+      - name: Check package manifests and contents
+        run: scripts/check-package-layout.sh --manifests-only
+      - name: Check advisories, licenses, bans, and sources
+        run: cargo deny check
+      - name: Check publish dry-run
+        run: scripts/check-publish-dry-run.sh
+
   sqlite-tests:
+    needs: preflight
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -23,8 +57,6 @@ jobs:
           shared-key: core
           cache-bin: false
           save-if: false
-      - name: Check formatting
-        run: cargo fmt --check
       - name: Run default SQLite test tier
         run: scripts/test-fast.sh --jobs 1
       - name: Upload SQLite test logs
@@ -37,7 +69,8 @@ jobs:
             target/ducklake-test-timings
           if-no-files-found: ignore
 
-  package-layout:
+  package-examples:
+    needs: preflight
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -50,10 +83,11 @@ jobs:
           shared-key: core
           cache-bin: false
           save-if: false
-      - name: Check package contents and feature-specific examples
-        run: scripts/check-package-layout.sh
+      - name: Check feature-specific examples and binaries
+        run: scripts/check-package-layout.sh --examples-only
 
   upstream-direct:
+    needs: preflight
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -80,13 +114,13 @@ jobs:
             target/ducklake-test-timings
           if-no-files-found: ignore
 
-  build-local-oracle:
-    name: build-local-oracle (${{ matrix.suite }}, ${{ matrix.feature_family }})
+  build-duckdb-oracle:
+    name: build-duckdb-oracle (${{ matrix.feature_family }})
+    needs: preflight
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        suite: [duckdb_oracle, duckdb_file_oracle]
         feature_family: [standard, s3]
     steps:
       - uses: actions/checkout@v7
@@ -96,10 +130,9 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          shared-key: ${{ matrix.suite == 'duckdb_file_oracle' && 'native' || 'core' }}
+          shared-key: core
           cache-bin: false
-          # The S3 build is the feature superset and sole writer for each
-          # family, avoiding races to save one immutable cache key.
+          # The S3 build is the feature superset and sole core-cache writer.
           save-if: ${{ github.event_name == 'push' && github.ref_name == github.event.repository.default_branch && matrix.feature_family == 's3' }}
       - name: Install cargo-nextest
         uses: taiki-e/install-action@742a3317eac7bd62f91cd888b4eead5e784ba833 # v2.87.1
@@ -109,26 +142,66 @@ jobs:
       - name: Build oracle archive
         run: >-
           scripts/build-oracle-archive.py
-          ${{ matrix.suite }}
+          duckdb_oracle
           ${{ matrix.feature_family }}
-          target/oracle-archives/${{ matrix.suite }}-${{ matrix.feature_family }}.tar.zst
+          target/oracle-archives/duckdb_oracle-${{ matrix.feature_family }}.tar.zst
           --target-dir target/oracle-build
       - name: Upload oracle archive
         uses: actions/upload-artifact@v7
         with:
-          name: local-oracle-${{ matrix.suite }}-${{ matrix.feature_family }}-archive
-          path: target/oracle-archives/${{ matrix.suite }}-${{ matrix.feature_family }}.tar.zst
+          name: local-oracle-duckdb_oracle-${{ matrix.feature_family }}-archive
+          path: target/oracle-archives/duckdb_oracle-${{ matrix.feature_family }}.tar.zst
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
 
-  local-oracle:
-    needs: build-local-oracle
+  build-duckdb-file-oracle:
+    name: build-duckdb-file-oracle (${{ matrix.feature_family }})
+    needs: preflight
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        suite: [duckdb_oracle, duckdb_file_oracle]
+        feature_family: [standard, s3]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: native
+          cache-bin: false
+          # The S3 build is the feature superset and sole native-cache writer.
+          save-if: ${{ github.event_name == 'push' && github.ref_name == github.event.repository.default_branch && matrix.feature_family == 's3' }}
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@742a3317eac7bd62f91cd888b4eead5e784ba833 # v2.87.1
+        with:
+          tool: cargo-nextest
+          fallback: none
+      - name: Build oracle archive
+        run: >-
+          scripts/build-oracle-archive.py
+          duckdb_file_oracle
+          ${{ matrix.feature_family }}
+          target/oracle-archives/duckdb_file_oracle-${{ matrix.feature_family }}.tar.zst
+          --target-dir target/oracle-build
+      - name: Upload oracle archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: local-oracle-duckdb_file_oracle-${{ matrix.feature_family }}-archive
+          path: target/oracle-archives/duckdb_file_oracle-${{ matrix.feature_family }}.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  local-duckdb-oracle:
+    needs: build-duckdb-oracle
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
         shard:
           - read
           - schema_evolution
@@ -152,7 +225,7 @@ jobs:
       - name: Download oracle archive
         uses: actions/download-artifact@v7
         with:
-          name: local-oracle-${{ matrix.suite }}-${{ matrix.shard == 's3' && 's3' || 'standard' }}-archive
+          name: local-oracle-duckdb_oracle-${{ matrix.shard == 's3' && 's3' || 'standard' }}-archive
           path: target/oracle-archives
       - name: Verify DuckDB oracle extension
         run: duckdb -no-init -batch -c "INSTALL ducklake; LOAD ducklake;"
@@ -160,21 +233,73 @@ jobs:
         env:
           DUCKLAKE_TEST_RUNNER: nextest
           DUCKLAKE_NEXTEST_PROFILE: oracle-local
-          DUCKLAKE_NEXTEST_ARCHIVE_FILE: target/oracle-archives/${{ matrix.suite }}-${{ matrix.shard == 's3' && 's3' || 'standard' }}.tar.zst
+          DUCKLAKE_NEXTEST_ARCHIVE_FILE: target/oracle-archives/duckdb_oracle-${{ matrix.shard == 's3' && 's3' || 'standard' }}.tar.zst
           # Fail (instead of silently skipping) if the DuckDB oracle is missing.
           DUCKLAKE_REQUIRE_ORACLE: "1"
-        run: scripts/run-oracle-shard.sh ${{ matrix.suite }} ${{ matrix.shard }}
+        run: scripts/run-oracle-shard.sh duckdb_oracle ${{ matrix.shard }}
       - name: Upload local oracle logs
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: local-oracle-${{ matrix.suite }}-${{ matrix.shard }}-artifacts
+          name: local-oracle-duckdb_oracle-${{ matrix.shard }}-artifacts
+          path: |
+            target/ducklake-test-logs
+            target/ducklake-test-timings
+          if-no-files-found: ignore
+
+  local-duckdb-file-oracle:
+    needs: build-duckdb-file-oracle
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - read
+          - schema_evolution
+          - write_maintenance
+          - inlining
+          - delete_update
+          - metadata_views
+          - s3
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install DuckDB CLI
+        run: scripts/install-duckdb-cli.sh
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@742a3317eac7bd62f91cd888b4eead5e784ba833 # v2.87.1
+        with:
+          tool: cargo-nextest
+          fallback: none
+      - name: Download oracle archive
+        uses: actions/download-artifact@v7
+        with:
+          name: local-oracle-duckdb_file_oracle-${{ matrix.shard == 's3' && 's3' || 'standard' }}-archive
+          path: target/oracle-archives
+      - name: Verify DuckDB oracle extension
+        run: duckdb -no-init -batch -c "INSTALL ducklake; LOAD ducklake;"
+      - name: Run local oracle shard
+        env:
+          DUCKLAKE_TEST_RUNNER: nextest
+          DUCKLAKE_NEXTEST_PROFILE: oracle-local
+          DUCKLAKE_NEXTEST_ARCHIVE_FILE: target/oracle-archives/duckdb_file_oracle-${{ matrix.shard == 's3' && 's3' || 'standard' }}.tar.zst
+          # Fail (instead of silently skipping) if the DuckDB oracle is missing.
+          DUCKLAKE_REQUIRE_ORACLE: "1"
+        run: scripts/run-oracle-shard.sh duckdb_file_oracle ${{ matrix.shard }}
+      - name: Upload local oracle logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: local-oracle-duckdb_file_oracle-${{ matrix.shard }}-artifacts
           path: |
             target/ducklake-test-logs
             target/ducklake-test-timings
           if-no-files-found: ignore
 
   postgres-minio:
+    needs: preflight
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -209,6 +334,7 @@ jobs:
           if-no-files-found: ignore
 
   quack-live:
+    needs: preflight
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -237,7 +363,8 @@ jobs:
             target/ducklake-test-timings
           if-no-files-found: ignore
 
-  feature-checks:
+  feature-lints:
+    needs: preflight
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -270,10 +397,40 @@ jobs:
             -A dead_code \
             -A clippy::too_many_arguments \
             -A clippy::large_enum_variant
+
+  feature-remote:
+    needs: preflight
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: remote
+          cache-bin: false
+          save-if: false
       - name: Check remote-only feature set
         run: cargo check --workspace --no-default-features --features ducklake-storage/postgres,ducklake-storage/quack,datafusion-ducklake-provider/postgres,datafusion-ducklake-provider/quack,datafusion-ducklake-cli/postgres,datafusion-ducklake-cli/quack
       - name: Check remote-only native dependencies
         run: scripts/check-remote-native-deps.sh
+
+  feature-embedded:
+    needs: preflight
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: native
+          cache-bin: false
+          save-if: false
       - name: Check targeted embedded feature sets
         run: |
           cargo check -p ducklake-storage --no-default-features --features embedded
@@ -283,6 +440,7 @@ jobs:
           cargo check -p datafusion-ducklake-cli --no-default-features --features all-backends
 
   feature-powerset:
+    needs: preflight
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -322,66 +480,24 @@ jobs:
             --partition "${{ matrix.partition }}" \
             check
 
-  docs-examples:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: true
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          shared-key: cargo-downloads
-          cache-targets: false
-          cache-bin: false
-          # Sole writer for registry/git downloads.
-          save-if: ${{ github.event_name == 'push' && github.ref_name == github.event.repository.default_branch }}
-      - name: Check documentation hygiene
-        run: scripts/check-docs.sh
-      - name: Check publish dry-run
-        run: scripts/check-publish-dry-run.sh
-
-  dependency-audit:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Install cargo-deny
-        uses: taiki-e/install-action@742a3317eac7bd62f91cd888b4eead5e784ba833 # v2.87.1
-        with:
-          tool: cargo-deny
-          fallback: none
-      - name: Check advisories, licenses, bans, and sources
-        run: cargo deny check
-
   compatibility:
     runs-on: ubuntu-latest
     needs:
       - sqlite-tests
-      - package-layout
+      - package-examples
       - upstream-direct
-      - local-oracle
+      - local-duckdb-oracle
+      - local-duckdb-file-oracle
       - postgres-minio
       - quack-live
-      - feature-checks
+      - feature-lints
+      - feature-remote
+      - feature-embedded
       - feature-powerset
-      - docs-examples
-      - dependency-audit
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: true
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Download test artifacts
-        uses: actions/download-artifact@v7
-        with:
-          pattern: "*-artifacts"
-          path: target/ducklake-ci-artifacts
-      - name: Validate test artifacts
-        run: |
-          test -d target/ducklake-ci-artifacts
-          find target/ducklake-ci-artifacts -type f | grep -q .
       - name: Check final upstream DuckLake oracle coverage
         env:
           DUCKLAKE_UPSTREAM_TEST_REQUIRED: "1"
