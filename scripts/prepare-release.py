@@ -206,6 +206,36 @@ def replace_dependency_version(
     return updated
 
 
+def update_lockfile(text: str, old: str, new: str) -> str:
+    updated = text
+    for crate in RELEASE_CRATES:
+        pattern = re.compile(
+            rf'(\[\[package\]\]\nname = "{re.escape(crate)}"\nversion = ")'
+            rf'{re.escape(old)}("\n)'
+        )
+        updated, count = pattern.subn(rf'\g<1>{new}\g<2>', updated, count=1)
+        if count != 1:
+            raise ReleasePreparationError(
+                f"expected one {crate} {old} package entry in {LOCKFILE}, found {count}"
+            )
+    return updated
+
+
+def lockfile_versions(text: str) -> dict[str, str]:
+    versions: dict[str, str] = {}
+    for crate in RELEASE_CRATES:
+        pattern = re.compile(
+            rf'\[\[package\]\]\nname = "{re.escape(crate)}"\nversion = "([^"]+)"\n'
+        )
+        matches = pattern.findall(text)
+        if len(matches) != 1:
+            raise ReleasePreparationError(
+                f"expected one {crate} package entry in {LOCKFILE}, found {len(matches)}"
+            )
+        versions[crate] = matches[0]
+    return versions
+
+
 def tag_date(version: str) -> str | None:
     result = run_git("show", "-s", "--format=%cs", f"v{version}")
     if result.returncode != 0:
@@ -298,6 +328,7 @@ def planned_changes(
             text = replace_dependency_version(path, text, dependency, old, new)
         updated[path] = text
 
+    updated[LOCKFILE] = update_lockfile(original[LOCKFILE], old, new)
     updated[CHANGELOG] = update_changelog(
         original[CHANGELOG], old, new, release_date
     )
@@ -318,13 +349,26 @@ def print_dry_run(changes: dict[Path, str], original: dict[Path, str]) -> None:
             tofile=str(path),
         )
         sys.stdout.writelines(diff)
-    print(f"Would refresh {LOCKFILE} with cargo metadata.")
+    print("Would verify the prepared workspace with cargo metadata --locked.")
 
 
-def refresh_lockfile(expected_version: str) -> None:
+def verify_release_metadata(expected_version: str) -> None:
+    locked_versions = lockfile_versions(read_file(LOCKFILE))
+    lock_mismatches = {
+        crate: version
+        for crate, version in locked_versions.items()
+        if version != expected_version
+    }
+    if lock_mismatches:
+        raise ReleasePreparationError(
+            f"Cargo.lock version verification failed; expected {expected_version}, "
+            f"found {lock_mismatches}"
+        )
+
     command = [
         *shlex.split(os.environ.get("CARGO", "cargo")),
         "metadata",
+        "--locked",
         "--no-deps",
         "--format-version",
         "1",
@@ -338,7 +382,8 @@ def refresh_lockfile(expected_version: str) -> None:
     )
     if result.returncode != 0:
         raise ReleasePreparationError(
-            "cargo metadata could not refresh Cargo.lock:\n" + result.stderr.rstrip()
+            "cargo metadata --locked could not verify the prepared release:\n"
+            + result.stderr.rstrip()
         )
     try:
         metadata = json.loads(result.stdout)
@@ -400,15 +445,14 @@ def main() -> int:
         try:
             for path, updated in changes.items():
                 (ROOT_DIR / path).write_text(updated, encoding="utf-8")
-            refresh_lockfile(version)
+            verify_release_metadata(version)
         except Exception:
             for path, contents in original.items():
                 (ROOT_DIR / path).write_text(contents, encoding="utf-8")
             raise
 
-        changed_paths = [*changes, LOCKFILE]
         print(f"Prepared release {version} from {current} ({release_date}).")
-        for path in changed_paths:
+        for path in changes:
             print(f"  updated {path}")
         print("Review the diff, run the release gates, and commit the preparation.")
         return 0
