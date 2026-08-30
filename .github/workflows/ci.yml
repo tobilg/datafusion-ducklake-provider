@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 jobs:
-  quick:
+  sqlite-tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -25,17 +25,33 @@ jobs:
           save-if: false
       - name: Check formatting
         run: cargo fmt --check
-      - name: Run quick test tier
-        run: scripts/test-fast.sh --jobs 2
-      - name: Upload quick logs
+      - name: Run default SQLite test tier
+        run: scripts/test-fast.sh --jobs 1
+      - name: Upload SQLite test logs
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: quick-test-artifacts
+          name: sqlite-test-artifacts
           path: |
             target/ducklake-test-logs
             target/ducklake-test-timings
           if-no-files-found: ignore
+
+  package-layout:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: core
+          cache-bin: false
+          save-if: false
+      - name: Check package contents and feature-specific examples
+        run: scripts/check-package-layout.sh
 
   upstream-direct:
     runs-on: ubuntu-latest
@@ -323,7 +339,6 @@ jobs:
           save-if: ${{ github.event_name == 'push' && github.ref_name == github.event.repository.default_branch }}
       - name: Check documentation hygiene
         run: scripts/check-docs.sh
-      # scripts/test-fast.sh already runs the full package-layout/example gate.
       - name: Check publish dry-run
         run: scripts/check-publish-dry-run.sh
 
@@ -343,7 +358,8 @@ jobs:
   compatibility:
     runs-on: ubuntu-latest
     needs:
-      - quick
+      - sqlite-tests
+      - package-layout
       - upstream-direct
       - local-oracle
       - postgres-minio

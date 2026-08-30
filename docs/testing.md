@@ -42,7 +42,7 @@ wrap the profiles used by local development and CI:
 
 | Profile | Command | Purpose |
 |---|---|---|
-| `quick` | `scripts/test-fast.sh` | Workspace compile, catalog/storage unit tests, SQLite provider smoke tests, and package-layout checks. |
+| `quick` | `scripts/test-fast.sh` | Catalog, storage, provider, and CLI tests with the default SQLite backend. |
 | `coverage-only` | `scripts/test-coverage-only.sh` | Upstream corpus inventory plus DuckLake oracle coverage threshold. |
 | `upstream-direct` | `scripts/test-upstream-direct.sh` | Direct upstream sqllogictest replay through the DataFusion SQL shim. |
 | `local-oracle` | `scripts/test-local-oracle.sh` | Sharded SQLite and DuckDB-file DuckDB-reference oracle suites. |
@@ -262,7 +262,8 @@ GitHub Actions runs the same scripts used locally, split into independent jobs:
 
 | Job | What it runs |
 |---|---|
-| `quick` | `cargo fmt --check` and `scripts/test-fast.sh --jobs 2`. |
+| `sqlite-tests` | `cargo fmt --check` followed by the default SQLite catalog, storage, provider, and CLI tests. The Cargo commands run serially to share build output without target-lock contention. |
+| `package-layout` | Package-content checks plus provider and CLI compilation across default, S3, Postgres, Quack, empty, and remote feature sets. |
 | `upstream-direct` | `scripts/test-upstream-direct.sh --jobs 1` with the upstream corpus required. |
 | `build-local-oracle` | Four parallel producers build one isolated nextest archive for each suite/feature family and upload them for the shard jobs. |
 | `local-oracle` | Matrix over `duckdb_oracle` and `duckdb_file_oracle` times the seven behavior shards. Downloads the matching nextest archive, installs DuckDB CLI and a checksummed prebuilt `cargo-nextest`, then runs one shard without recompiling it. |

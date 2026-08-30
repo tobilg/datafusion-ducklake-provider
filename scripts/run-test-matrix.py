@@ -122,18 +122,16 @@ def build_profile(name: str) -> Profile:
         return Profile(
             setup=[],
             parallel=[
-                Step("workspace check", "cargo check --workspace", kind="compile"),
                 Step("catalog unit tests", "cargo test -p ducklake-catalog"),
                 Step(
                     "storage sqlite tests",
                     "cargo test -p ducklake-storage --features sqlite",
                 ),
                 Step(
-                    "provider sqlite smoke",
+                    "provider sqlite tests",
                     "cargo test -p datafusion-ducklake-provider --features sqlite --test select",
                 ),
                 Step("cli sqlite tests", "cargo test -p datafusion-ducklake-cli"),
-                Step("package layout", "scripts/check-package-layout.sh", kind="check"),
             ],
             teardown=[],
         )

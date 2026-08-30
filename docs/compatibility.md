@@ -163,7 +163,7 @@ current compatibility gates.
 
 | Gate | Command | What it proves |
 |---|---|---|
-| Quick local checks | `scripts/test-fast.sh` | Workspace compile, package layout, unit tests, and focused provider smoke coverage. |
+| Quick local checks | `scripts/test-fast.sh` | Default SQLite catalog, storage, provider, and CLI test coverage. |
 | Coverage inventory | `scripts/test-coverage-only.sh` | Upstream DuckLake corpus inventory and oracle coverage threshold accounting. |
 | Direct upstream SQL replay | `scripts/test-upstream-direct.sh` | How much upstream DuckDB sqllogictest SQL can run directly through the DataFusion SQL shim. |
 | Local DuckDB-reference oracles | `scripts/test-local-oracle.sh` | SQLite and DuckDB-file behavior compared with DuckDB DuckLake reference output. |

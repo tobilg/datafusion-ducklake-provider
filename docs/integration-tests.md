@@ -122,7 +122,7 @@ the slowest release path serially:
 
 | Tier | Command | Purpose |
 |---|---|---|
-| `quick` | `scripts/test-fast.sh` | Compile, package-layout, unit, and focused provider smoke checks. |
+| `quick` | `scripts/test-fast.sh` | Default SQLite catalog, storage, provider, and CLI tests. |
 | `coverage-only` | `scripts/test-coverage-only.sh` | Upstream manifest plus oracle coverage threshold; normally seconds. |
 | `upstream-direct` | `scripts/test-upstream-direct.sh` | Direct upstream sqllogictest replay through `DuckLakeSessionContext::sql`; SQL-shim diagnostic coverage. |
 | `local-oracle` | `scripts/test-local-oracle.sh` | Sharded SQLite and DuckDB-file DuckDB-reference oracle suites. |
