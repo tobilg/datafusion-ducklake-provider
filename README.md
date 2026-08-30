@@ -197,4 +197,11 @@ run the full CI compatibility gate and then publish `ducklake-catalog`,
 `ducklake-storage`, `datafusion-ducklake-provider`, and
 `datafusion-ducklake-cli` to crates.io in dependency order.
 
+Prepare the shared crate version, internal dependency requirements, lockfile,
+changelog, and versioned documentation before running the release gates:
+
+```bash
+scripts/prepare-release.py X.Y.Z
+```
+
 This project is licensed under the MIT license.

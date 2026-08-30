@@ -177,7 +177,17 @@ of DuckDB's parser/runtime behavior to prove DuckLake format compatibility.
 
 ## Release Checklist
 
-When publishing a release, update this matrix and use this release gate:
+Start a release by updating all four crates, their internal dependency
+requirements, `Cargo.lock`, the changelog, this matrix, and user-facing version
+examples together:
+
+```bash
+scripts/prepare-release.py X.Y.Z
+```
+
+Use `--dry-run` to review the planned text changes without modifying the
+worktree. The command rejects an already-dirty worktree unless
+`--allow-dirty` is passed. After preparing the release, use this release gate:
 
 1. Re-check the current DataFusion `TableProvider`, `ExecutionPlan`, and
    `TableProviderFactory` signatures against the pinned version.
