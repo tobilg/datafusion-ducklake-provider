@@ -71,9 +71,22 @@ impl TableProviderFactory for DuckLakeTableFactory {
             .get("backend")
             .map(|backend| backend.to_ascii_lowercase())
             .unwrap_or_else(default_backend_kind);
+        let location = match cmd.locations.as_slice() {
+            [location] => location.clone(),
+            [] => {
+                return Err(DataFusionError::Plan(
+                    "DuckLake external tables require one catalog location".into(),
+                ));
+            }
+            _ => {
+                return Err(DataFusionError::Plan(
+                    "DuckLake external tables support exactly one catalog location".into(),
+                ));
+            }
+        };
         create_table_from_config(DuckLakeTableConfig {
             backend,
-            location: cmd.location.clone(),
+            location,
             #[cfg(any(feature = "duckdb", feature = "postgres", feature = "quack"))]
             options: cmd.options.clone(),
             schema_name,

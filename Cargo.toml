@@ -10,24 +10,24 @@ members = [
 [workspace.package]
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/tobilg/datafusion-ducklake"
-rust-version = "1.88"
+repository = "https://github.com/tobilg/datafusion-ducklake-provider"
+rust-version = "1.94"
 
 [workspace.dependencies]
-arrow = "58.3.0"
-arrow-schema = "58.3.0"
+arrow = "59.2.0"
+arrow-schema = "59.2.0"
 async-trait = "0.1.89"
 bytes = "1.12.0"
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 clap = { version = "4.6.1", features = ["derive"] }
-datafusion = "54.0.0"
-datafusion-datasource = "54.0.0"
-datafusion-sqllogictest = "54.0.0"
-duckdb = { version = "1.10504.0", features = ["bundled"] }
+datafusion = "55.0.0"
+datafusion-datasource = "55.0.0"
+datafusion-sqllogictest = "55.0.0"
+duckdb = { version = "1.10505.0", features = ["bundled"] }
 crc32fast = "1.5.0"
 futures-util = "0.3"
 object_store = "0.13.2"
-parquet = "58.3.0"
+parquet = "59.2.0"
 reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls"] }
 roaring = "0.11.4"
 rusqlite = { version = "0.40.1", features = ["bundled"] }

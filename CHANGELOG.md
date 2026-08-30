@@ -6,6 +6,11 @@ The Rust crates follow semantic versioning. The project is licensed under MIT.
 
 ## Unreleased
 
+- Updated DataFusion and its companion crates to `55.0.0`, Arrow and Parquet
+  to `59.2.0`, the bundled `duckdb` crate to `1.10505.0`, and the workspace
+  minimum supported Rust version to `1.94`.
+- Advanced the DuckLake and DuckDB Quack compatibility-reference submodules to
+  the latest configured `v1.5-variegata` branch revisions.
 - Renamed the DataFusion provider crate to `datafusion-ducklake-provider`.
 - Added tag-based crates.io release automation for `ducklake-catalog`,
   `ducklake-storage`, `datafusion-ducklake-provider`, and

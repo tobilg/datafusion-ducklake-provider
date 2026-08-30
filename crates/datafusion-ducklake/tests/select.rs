@@ -29389,7 +29389,7 @@ fn write_struct_list_two_i32_parquet(path: &std::path::Path) {
 }
 
 fn write_map_i32_parquet(path: &std::path::Path, key_name: &str, value_name: &str) {
-    let key = Arc::new(field_with_id(key_name, DataType::Utf8, 2));
+    let key = Arc::new(field_with_id(key_name, DataType::Utf8, 2).with_nullable(false));
     let value = Arc::new(field_with_id(value_name, DataType::Int32, 3));
     let entries_field = Arc::new(Field::new(
         "entries",
@@ -29427,7 +29427,7 @@ fn write_map_i32_parquet(path: &std::path::Path, key_name: &str, value_name: &st
 }
 
 fn write_struct_map_value_two_i32_parquet(path: &std::path::Path) {
-    let key = Arc::new(field_with_id("key", DataType::Utf8, 2));
+    let key = Arc::new(field_with_id("key", DataType::Utf8, 2).with_nullable(false));
     let child_i = field_with_id("i", DataType::Int32, 4);
     let child_j = field_with_id("j", DataType::Int32, 5);
     let value = Arc::new(field_with_id(

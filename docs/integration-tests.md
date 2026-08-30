@@ -495,7 +495,7 @@ NULL semantics.
 
 The DuckDB reference exposes DuckLake `filename`, `file_row_number`,
 `file_index`, `rowid`, and `snapshot_id` as hidden scan columns: explicit
-references resolve, but `SELECT *` does not include them. DataFusion 54 exposes
+references resolve, but `SELECT *` does not include them. DataFusion 55 exposes
 only `TableProvider::schema()` to SQL name resolution and wildcard expansion, so
 DuckLake uses a virtual-visible provider for name binding plus an opt-in
 `register_ducklake_virtual_column_analyzer` rule that strips wildcard-expanded
@@ -1155,7 +1155,7 @@ lowers DuckDB's `DELETE ... USING` shape by materializing the source ids through
 DataFusion and issuing an equivalent provider-local `DELETE ... WHERE id IN
 (...)`; DuckDB then validates the final count. Direct
 DataFusion `DELETE ... WHERE id IN (SELECT ...)` is intentionally not used here
-because DataFusion 54's DML filter extraction can drop non-target-table
+because DataFusion 55's DML filter extraction can drop non-target-table
 predicates before the `TableProvider::delete_from` boundary.
 The delete-ignore-extra-columns adapter follows the invariant in upstream
 `delete/delete_ignore_extra_columns.test` with a local equivalent fixture because

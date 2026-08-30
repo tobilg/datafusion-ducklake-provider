@@ -1439,7 +1439,7 @@ pub(crate) fn inlined_arrow_field_from_schema(field: &SchemaField) -> Result<Fie
                 "entries",
                 DataType::Struct(
                     vec![
-                        inlined_arrow_field_from_schema(&field.children[0])?,
+                        inlined_arrow_field_from_schema(&field.children[0])?.with_nullable(false),
                         inlined_arrow_field_from_schema(&field.children[1])?,
                     ]
                     .into(),

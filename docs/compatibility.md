@@ -28,16 +28,21 @@ backend crate do not depend on DataFusion.
 
 | Crate version | DuckLake format | DataFusion | Arrow / Parquet | object_store | Rust | Status |
 |---|---|---|---|---|---|---|
-| `0.1.0` | `1.0` | `54.0.0` | `58.3.0` | `0.13.2` | `1.88` | Initial Rust release line; compatibility hardening and drift audits continue. |
+| `0.1.0` | `1.0` | `55.0.0` | `59.2.0` | `0.13.2` | `1.94` | Initial Rust release line; compatibility hardening and drift audits continue. |
 
 Pinned backend and support dependencies:
 
 | Dependency | Version | Used for |
 |---|---|---|
 | `rusqlite` | `0.40.1` with `bundled` | SQLite catalog backend and tests. |
-| `duckdb` crate | `1.10504.0` with `bundled` | DuckDB-file backend and DuckDB-generated fixtures. The crate version encodes the bundled DuckDB version; it is not the same string shown on duckdb.org. |
+| `duckdb` crate | `1.10505.0` with `bundled` | DuckDB-file backend and DuckDB-generated fixtures. The crate version encodes the bundled DuckDB version; it is not the same string shown on duckdb.org. |
 | `tokio-postgres` | `0.7` | Postgres catalog backend. |
 | `reqwest` | `0.12.28` with `rustls-tls` | Client-only Quack HTTP transport. |
+
+`object_store` remains on `0.13.2` because DataFusion `55.0.0` uses the
+`0.13` API in its public runtime and datasource types. Using `0.14` directly
+would introduce a second, type-incompatible object-store API at the provider
+boundary.
 
 ## Catalog Backends
 

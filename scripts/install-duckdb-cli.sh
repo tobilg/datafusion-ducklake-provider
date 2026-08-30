@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-version="${DUCKDB_VERSION:-1.5.4}"
+version="${DUCKDB_VERSION:-1.5.5}"
 platform="${DUCKDB_PLATFORM:-linux-amd64}"
 install_dir="${1:-${RUNNER_TEMP:-/tmp}/duckdb/bin}"
 url="${DUCKDB_DOWNLOAD_URL:-https://github.com/duckdb/duckdb/releases/download/v${version}/duckdb_cli-${platform}.zip}"

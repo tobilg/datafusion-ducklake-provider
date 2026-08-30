@@ -1,6 +1,6 @@
 /// Execute SQL with DuckLake compatibility shims before falling back to DataFusion.
 ///
-/// DataFusion 54 requires extension configuration keys to use a dotted namespace
+/// DataFusion 55 requires extension configuration keys to use a dotted namespace
 /// (`ducklake.target_file_size`) and does not route `RESET` to extension options.
 /// DuckDB DuckLake exposes the same session option as
 /// `ducklake_target_file_size`; this helper accepts that spelling for upstream

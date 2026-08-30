@@ -4,7 +4,7 @@ use std::fmt::{self, Debug};
 use std::fs;
 use std::future::Future;
 use std::io::{BufReader, BufWriter, Cursor, Read, Write};
-use std::ops::ControlFlow;
+use std::ops::{ControlFlow, Range};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -43,6 +43,7 @@ use datafusion::execution::context::ExecutionProps;
 use datafusion::execution::runtime_env::RuntimeEnv;
 use datafusion::execution::{TaskContext, object_store::ObjectStoreUrl};
 use datafusion::logical_expr::dml::InsertOp;
+use datafusion::logical_expr::physical_planning_context::PhysicalPlanningContext;
 use datafusion::logical_expr::planner::ExprPlanner;
 use datafusion::logical_expr::simplify::SimplifyContext;
 use datafusion::logical_expr::{
@@ -91,10 +92,12 @@ use ducklake_storage::{
     path_is_within, physical_schema_for_file, physical_schema_from_arrow_schema, plan_table_scan,
     resolve_object_store_path,
 };
-use futures_util::StreamExt;
+use futures_util::{FutureExt, StreamExt, TryFutureExt, future::BoxFuture};
 use parquet::arrow::ArrowWriter;
-use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
-use parquet::arrow::async_reader::{ParquetObjectReader, ParquetRecordBatchStreamBuilder};
+use parquet::arrow::arrow_reader::{ArrowReaderOptions, ParquetRecordBatchReaderBuilder};
+use parquet::arrow::async_reader::{AsyncFileReader, ParquetRecordBatchStreamBuilder};
+use parquet::errors::{ParquetError, Result as ParquetResult};
+use parquet::file::metadata::{ParquetMetaData, ParquetMetaDataReader};
 use roaring::RoaringBitmap;
 use tempfile::{NamedTempFile, TempPath};
 use uuid::Uuid;
@@ -4286,7 +4289,12 @@ impl DuckLakeWriteSortPlanner<'_> {
                 let simplifier = ExprSimplifier::new(simplify_context);
                 let expr = simplifier.coerce(expr, df_schema)?;
                 let execution_props = ExecutionProps::new();
-                create_runtime_physical_expr(&expr, df_schema, &execution_props)
+                create_runtime_physical_expr(
+                    &expr,
+                    df_schema,
+                    &execution_props,
+                    &PhysicalPlanningContext::default(),
+                )
             }
         }
     }
@@ -11092,6 +11100,72 @@ fn append_file_relative_path(
     }
 }
 
+#[derive(Clone, Debug)]
+struct DuckLakeObjectStoreReader {
+    store: Arc<dyn ObjectStore>,
+    path: ObjectStorePath,
+    file_size: u64,
+    footer_size_hint: Option<usize>,
+}
+
+impl DuckLakeObjectStoreReader {
+    fn new(store: Arc<dyn ObjectStore>, path: ObjectStorePath, file_size: u64) -> Self {
+        Self {
+            store,
+            path,
+            file_size,
+            footer_size_hint: None,
+        }
+    }
+
+    fn with_footer_size_hint(mut self, footer_size_hint: usize) -> Self {
+        self.footer_size_hint = Some(footer_size_hint);
+        self
+    }
+}
+
+impl AsyncFileReader for DuckLakeObjectStoreReader {
+    fn get_bytes(&mut self, range: Range<u64>) -> BoxFuture<'_, ParquetResult<Bytes>> {
+        self.store
+            .get_range(&self.path, range)
+            .map_err(parquet_object_store_error)
+            .boxed()
+    }
+
+    fn get_byte_ranges(
+        &mut self,
+        ranges: Vec<Range<u64>>,
+    ) -> BoxFuture<'_, ParquetResult<Vec<Bytes>>> {
+        async move {
+            self.store
+                .get_ranges(&self.path, &ranges)
+                .await
+                .map_err(parquet_object_store_error)
+        }
+        .boxed()
+    }
+
+    fn get_metadata<'a>(
+        &'a mut self,
+        options: Option<&'a ArrowReaderOptions>,
+    ) -> BoxFuture<'a, ParquetResult<Arc<ParquetMetaData>>> {
+        async move {
+            let file_size = self.file_size;
+            let metadata = ParquetMetaDataReader::new()
+                .with_arrow_reader_options(options)
+                .with_prefetch_hint(self.footer_size_hint)
+                .load_and_finish(self, file_size)
+                .await?;
+            Ok(Arc::new(metadata))
+        }
+        .boxed()
+    }
+}
+
+fn parquet_object_store_error(error: ObjectStoreError) -> ParquetError {
+    ParquetError::External(Box::new(error))
+}
+
 async fn physical_schema_for_file_for_scan(
     state: &dyn Session,
     file: &ResolvedFile,
@@ -11109,9 +11183,11 @@ async fn physical_schema_for_file_for_scan(
 
     let object_store_url = ObjectStoreUrl::parse(&resolved_path.object_store_url)?;
     let store = state.runtime_env().object_store(&object_store_url)?;
-    let mut reader =
-        ParquetObjectReader::new(store, ObjectStorePath::from(resolved_path.object_path))
-            .with_file_size(file.data.file_size_bytes as u64);
+    let mut reader = DuckLakeObjectStoreReader::new(
+        store,
+        ObjectStorePath::from(resolved_path.object_path),
+        file.data.file_size_bytes as u64,
+    );
     if let Some(footer_size) = file
         .data
         .footer_size
@@ -12474,7 +12550,12 @@ fn ducklake_type_to_arrow(field: &SchemaField) -> Result<DataType> {
                 "entries",
                 DataType::Struct(
                     vec![
-                        arrow_field_of(&field.children[0])?,
+                        Arc::new(
+                            arrow_field_of(&field.children[0])?
+                                .as_ref()
+                                .clone()
+                                .with_nullable(false),
+                        ),
                         arrow_field_of_with_context(&field.children[1], true)?,
                     ]
                     .into(),
