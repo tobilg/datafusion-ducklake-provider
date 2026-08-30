@@ -117,10 +117,7 @@ impl StatsValue {
                 | (StatsValue::Int(_), StatsValue::Int(_))
                 | (StatsValue::UInt(_), StatsValue::UInt(_))
                 | (StatsValue::Float(_), StatsValue::Float(_))
-                | (
-                    StatsValue::Decimal { scale: _, .. },
-                    StatsValue::Decimal { scale: _, .. }
-                )
+                | (StatsValue::Decimal { .. }, StatsValue::Decimal { .. })
                 | (StatsValue::Decimal256 { .. }, StatsValue::Decimal256 { .. })
                 | (StatsValue::DateDays(_), StatsValue::DateDays(_))
                 | (StatsValue::TimeNanos(_), StatsValue::TimeNanos(_))
