@@ -1,6 +1,6 @@
 [package]
 name = "datafusion-ducklake-cli"
-version = "0.1.0"
+version = "0.2.0"
 description = "Interactive and scriptable SQL shell for datafusion-ducklake-provider."
 edition.workspace = true
 license.workspace = true
@@ -12,7 +12,7 @@ keywords = ["datafusion", "ducklake", "lakehouse", "cli"]
 
 [dependencies]
 clap.workspace = true
-datafusion-ducklake-provider = { version = "0.1.0", path = "../datafusion-ducklake", default-features = false }
+datafusion-ducklake-provider = { version = "0.2.0", path = "../datafusion-ducklake", default-features = false }
 rustyline.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

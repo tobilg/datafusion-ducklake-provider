@@ -28,6 +28,7 @@ backend crate do not depend on DataFusion.
 
 | Crate version | DuckLake format | DataFusion | Arrow / Parquet | object_store | Rust | Status |
 |---|---|---|---|---|---|---|
+| `0.2.0` | `1.0` | `55.0.0` | `59.2.0` | `0.13.2` | `1.94` | Current release line. |
 | `0.1.0` | `1.0` | `55.0.0` | `59.2.0` | `0.13.2` | `1.94` | Initial Rust release line; compatibility hardening and drift audits continue. |
 
 Pinned backend and support dependencies:

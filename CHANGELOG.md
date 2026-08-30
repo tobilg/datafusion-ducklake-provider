@@ -6,6 +6,8 @@ The Rust crates follow semantic versioning. The project is licensed under MIT.
 
 ## Unreleased
 
+## 0.2.0 - 2026-08-30
+
 - Updated DataFusion and its companion crates to `55.0.0`, Arrow and Parquet
   to `59.2.0`, the bundled `duckdb` crate to `1.10505.0`, and the workspace
   minimum supported Rust version to `1.94`.
@@ -18,7 +20,7 @@ The Rust crates follow semantic versioning. The project is licensed under MIT.
 - Added `datafusion-ducklake-cli`, installing the `ducklake-cli` SQL shell for
   interactive and scriptable `DuckLakeSessionContext` sessions.
 
-## 0.1.0 - Unreleased
+## 0.1.0 - 2026-07-09
 
 - Initial open-source release line for DuckLake catalog logic, async storage
   backends, and DataFusion provider integration.

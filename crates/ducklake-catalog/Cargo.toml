@@ -1,6 +1,6 @@
 [package]
 name = "ducklake-catalog"
-version = "0.1.0"
+version = "0.2.0"
 description = "Pure DuckLake catalog metadata, schema, type, stats, and path logic."
 edition.workspace = true
 license.workspace = true
