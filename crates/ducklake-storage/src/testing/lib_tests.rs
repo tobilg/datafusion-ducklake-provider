@@ -134,6 +134,7 @@ fn test_append_file(
         encryption_key: None,
         mapping_id: None,
         partial_max: None,
+        row_group_count: None,
     }
 }
 
@@ -163,6 +164,7 @@ fn test_delete_file(
         footer_size: Some(0),
         partial_max: None,
         overwritten_delete_file_id: None,
+        row_group_count: None,
     }
 }
 

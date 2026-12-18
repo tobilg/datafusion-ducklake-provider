@@ -234,6 +234,8 @@ fn ducklake_file_statistics_uses_catalog_column_bounds() {
             max_value: Some("9".into()),
             contains_nan: Some(false),
             extra_stats: None,
+            min_is_exact: None,
+            max_is_exact: None,
         },
         FileColumnStats {
             data_file_id: DataFileId(10),
@@ -246,6 +248,8 @@ fn ducklake_file_statistics_uses_catalog_column_bounds() {
             max_value: Some("gamma".into()),
             contains_nan: None,
             extra_stats: None,
+            min_is_exact: None,
+            max_is_exact: None,
         },
         FileColumnStats {
             data_file_id: DataFileId(10),
@@ -258,6 +262,8 @@ fn ducklake_file_statistics_uses_catalog_column_bounds() {
             max_value: Some("340282366920938463463374607431768211455".into()),
             contains_nan: None,
             extra_stats: None,
+            min_is_exact: None,
+            max_is_exact: None,
         },
     ];
     let stats_by_col = stats
@@ -449,7 +455,7 @@ fn append_stats_omits_interval_min_max_but_keeps_counts() {
     stats.record_counts(array.len(), &row_validity).unwrap();
     stats.record_min_max(&array, Some(&row_validity)).unwrap();
 
-    let stats = stats.into_file_stats();
+    let stats = stats.into_file_stats(false);
     assert_eq!(stats.value_count, Some(2));
     assert_eq!(stats.null_count, Some(1));
     assert_eq!(stats.min_value, None);
@@ -483,7 +489,7 @@ fn append_stats_encodes_timestamptz_bounds_with_utc_offset() {
     stats.record_counts(array.len(), &row_validity).unwrap();
     stats.record_min_max(&array, Some(&row_validity)).unwrap();
 
-    let stats = stats.into_file_stats();
+    let stats = stats.into_file_stats(false);
     assert_eq!(stats.min_value.as_deref(), Some("1970-01-01 00:00:00+00"));
     assert_eq!(
         stats.max_value.as_deref(),
@@ -504,7 +510,7 @@ fn append_stats_encodes_float32_bounds_with_32_bit_precision() {
     stats.record_counts(array.len(), &row_validity).unwrap();
     stats.record_min_max(&array, Some(&row_validity)).unwrap();
 
-    let stats = stats.into_file_stats();
+    let stats = stats.into_file_stats(false);
     assert_eq!(stats.min_value.as_deref(), Some("1.1"));
     assert_eq!(stats.max_value.as_deref(), Some("1.5"));
     // Float columns record a (non-NaN) contains_nan flag.
@@ -522,7 +528,7 @@ fn append_stats_encodes_bc_date_bounds_with_bc_suffix() {
     stats.record_counts(array.len(), &row_validity).unwrap();
     stats.record_min_max(&array, Some(&row_validity)).unwrap();
 
-    let stats = stats.into_file_stats();
+    let stats = stats.into_file_stats(false);
     assert_eq!(stats.min_value.as_deref(), Some("0044-03-15 (BC)"));
     assert_eq!(stats.max_value.as_deref(), Some("2024-01-15"));
 }
@@ -538,7 +544,7 @@ fn append_stats_records_geometry_extra_stats_from_wkb() {
     stats.record_counts(array.len(), &row_validity).unwrap();
     stats.record_min_max(&array, Some(&row_validity)).unwrap();
 
-    let stats = stats.into_file_stats();
+    let stats = stats.into_file_stats(false);
     assert_eq!(stats.value_count, Some(2));
     assert_eq!(stats.null_count, Some(1));
     assert_eq!(stats.min_value, None);
@@ -564,7 +570,7 @@ fn append_stats_records_geometry_extra_stats_from_large_binary_zm_wkb() {
     stats.record_counts(array.len(), &row_validity).unwrap();
     stats.record_min_max(&array, Some(&row_validity)).unwrap();
 
-    let stats = stats.into_file_stats();
+    let stats = stats.into_file_stats(false);
     assert_eq!(stats.min_value, None);
     assert_eq!(stats.max_value, None);
     let extra =
@@ -592,7 +598,7 @@ fn append_stats_omits_geometry_extra_stats_when_wkb_is_invalid() {
     stats.record_counts(array.len(), &row_validity).unwrap();
     stats.record_min_max(&array, Some(&row_validity)).unwrap();
 
-    let stats = stats.into_file_stats();
+    let stats = stats.into_file_stats(false);
     assert_eq!(stats.value_count, Some(2));
     assert_eq!(stats.null_count, Some(0));
     assert_eq!(stats.min_value, None);

@@ -221,6 +221,7 @@ fn models_quack_message_type_values_and_requests() {
         MessageType::ConnectionResponse
     );
 
+    assert_eq!(request.heartbeat_timeout_seconds, 24 * 60 * 60);
     let prepare = PrepareRequest::new("conn-1", "SELECT 1");
     assert_eq!(prepare.header.connection_id, "conn-1");
     assert_eq!(prepare.sql_query, "SELECT 1");
@@ -267,6 +268,13 @@ fn models_duckdb_generated_request_property_contract() {
                 DuckDbPropertyKind::Idx,
                 true,
             ),
+            DuckDbPropertyDescriptor::new(6, "client_id", DuckDbPropertyKind::String, true),
+            DuckDbPropertyDescriptor::new(
+                7,
+                "heartbeat_timeout_seconds",
+                DuckDbPropertyKind::Idx,
+                true,
+            ),
         ]
     );
     let plan = connection.duckdb_message_plan();
@@ -295,27 +303,32 @@ fn models_duckdb_generated_request_property_contract() {
     let prepare = QuackRequest::Prepare(PrepareRequest::new("conn-1", "SELECT 1"));
     assert_eq!(
         prepare.duckdb_body_descriptors(),
-        &[DuckDbPropertyDescriptor::new(
-            1,
-            "sql_query",
-            DuckDbPropertyKind::String,
-            true,
-        )]
+        &[
+            DuckDbPropertyDescriptor::new(1, "sql_query", DuckDbPropertyKind::String, true),
+            DuckDbPropertyDescriptor::new(2, "query_uuid", DuckDbPropertyKind::HugeInt, false),
+        ]
     );
     assert_eq!(
         prepare.duckdb_message_plan().body[0].value,
         DuckDbPropertyValue::String("SELECT 1".into())
     );
 
-    let fetch = QuackRequest::Fetch(FetchRequest::new("conn-1", -1));
+    let fetch = QuackRequest::Fetch(FetchRequest::new("conn-1", -1, 2));
     assert_eq!(
         fetch.duckdb_body_descriptors(),
-        &[DuckDbPropertyDescriptor::new(
-            1,
-            "uuid",
-            DuckDbPropertyKind::HugeInt,
-            false,
-        )]
+        &[
+            DuckDbPropertyDescriptor::new(1, "query_uuid", DuckDbPropertyKind::HugeInt, false),
+            DuckDbPropertyDescriptor::new(2, "batch_index", DuckDbPropertyKind::Idx, true),
+            DuckDbPropertyDescriptor::new(3, "ack_index", DuckDbPropertyKind::Idx, true),
+        ]
+    );
+    assert_eq!(
+        fetch.duckdb_message_plan().body[1].value,
+        DuckDbPropertyValue::Idx(2)
+    );
+    assert_eq!(
+        fetch.duckdb_message_plan().body[2].value,
+        DuckDbPropertyValue::Idx(1)
     );
     assert_eq!(
         fetch.duckdb_message_plan().body[0].value,
@@ -335,7 +348,7 @@ fn serializes_quack_requests_with_duckdb_binary_object_framing() {
         prepare.to_duckdb_binary().unwrap(),
         vec![
             1, 0, 3, 2, 0, 6, b'c', b'o', b'n', b'n', b'-', b'1', 3, 0, 99, 0xff, 0xff, 1, 0, 8,
-            b'S', b'E', b'L', b'E', b'C', b'T', b' ', b'1', 0xff, 0xff,
+            b'S', b'E', b'L', b'E', b'C', b'T', b' ', b'1', 2, 0, 0, 0, 0xff, 0xff,
         ]
     );
 
@@ -346,21 +359,23 @@ fn serializes_quack_requests_with_duckdb_binary_object_framing() {
         client_platform: String::new(),
         min_supported_quack_version: 0,
         max_supported_quack_version: 0,
+        client_id: String::new(),
+        heartbeat_timeout_seconds: 60,
     });
     assert_eq!(
         connection.to_duckdb_binary().unwrap(),
         vec![
             1, 0, 1, 3, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1, 0xff, 0xff, 1,
-            0, 6, b's', b'e', b'c', b'r', b'e', b't', 0xff, 0xff,
+            0, 6, b's', b'e', b'c', b'r', b'e', b't', 7, 0, 60, 0xff, 0xff,
         ]
     );
 
-    let fetch = QuackRequest::Fetch(FetchRequest::new("conn-1", -1)).with_client_query_id(0);
+    let fetch = QuackRequest::Fetch(FetchRequest::new("conn-1", -1, 2)).with_client_query_id(0);
     assert_eq!(
         fetch.to_duckdb_binary().unwrap(),
         vec![
             1, 0, 7, 2, 0, 6, b'c', b'o', b'n', b'n', b'-', b'1', 3, 0, 0, 0xff, 0xff, 1, 0, 0x7f,
-            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1, 0xff, 0xff,
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1, 2, 0, 2, 3, 0, 1, 0xff, 0xff,
         ]
     );
 
@@ -1511,7 +1526,7 @@ fn decodes_quack_response_binary_envelopes() {
     let fetch = duckdb_response_bytes(
         duckdb_response_header(MessageType::FetchResponse, "conn-1", None),
         vec![DuckDbProperty::new(
-            DuckDbPropertyDescriptor::new(2, "batch_index", DuckDbPropertyKind::OptionalIdx, false),
+            DuckDbPropertyDescriptor::new(3, "batch_index", DuckDbPropertyKind::OptionalIdx, true),
             DuckDbPropertyValue::OptionalIdx(Some(5)),
         )],
     );
@@ -1702,28 +1717,27 @@ fn decodes_quack_logical_type_extra_info_metadata() {
 }
 
 #[test]
-fn decodes_quack_fetch_response_scalar_data_chunks() {
+fn decodes_quack_prepare_response_scalar_data_chunks() {
     let mut writer = DuckDbBinaryWriter::default();
     writer
         .write_object(&duckdb_response_header(
-            MessageType::FetchResponse,
+            MessageType::PrepareResponse,
             "conn-1",
             None,
         ))
         .unwrap();
-    writer.write_field_id(1);
+    writer.write_field_id(4);
     writer.write_unsigned_leb128(1);
     write_test_data_chunk_wrapper(&mut writer);
-    writer.write_field_id(2);
-    writer.write_unsigned_leb128(0);
+    writer.write_field_id(5);
+    writer.write_hugeint(0);
     writer.write_field_id(DUCKDB_MESSAGE_TERMINATOR_FIELD_ID);
 
-    let QuackResponse::Fetch(response) =
+    let QuackResponse::Prepare(response) =
         QuackResponse::from_duckdb_binary(&writer.finish()).unwrap()
     else {
-        panic!("expected fetch response");
+        panic!("expected prepare response");
     };
-    assert_eq!(response.batch_index, Some(0));
     assert_eq!(response.results.len(), 1);
     assert_eq!(
         response.results[0].column_types,
@@ -1756,22 +1770,22 @@ fn decodes_quack_nullable_string_vector_null_placeholders() {
     let mut writer = DuckDbBinaryWriter::default();
     writer
         .write_object(&duckdb_response_header(
-            MessageType::FetchResponse,
+            MessageType::PrepareResponse,
             "conn-1",
             None,
         ))
         .unwrap();
-    writer.write_field_id(1);
+    writer.write_field_id(4);
     writer.write_unsigned_leb128(1);
     write_test_nullable_string_data_chunk_wrapper(&mut writer);
-    writer.write_field_id(2);
-    writer.write_unsigned_leb128(0);
+    writer.write_field_id(5);
+    writer.write_hugeint(0);
     writer.write_field_id(DUCKDB_MESSAGE_TERMINATOR_FIELD_ID);
 
-    let QuackResponse::Fetch(response) =
+    let QuackResponse::Prepare(response) =
         QuackResponse::from_duckdb_binary(&writer.finish()).unwrap()
     else {
-        panic!("expected fetch response");
+        panic!("expected prepare response");
     };
     assert_eq!(response.results[0].column_types, vec!["VARCHAR"]);
     assert_eq!(
@@ -1789,22 +1803,22 @@ fn decodes_quack_decimal_data_chunk_values() {
     let mut writer = DuckDbBinaryWriter::default();
     writer
         .write_object(&duckdb_response_header(
-            MessageType::FetchResponse,
+            MessageType::PrepareResponse,
             "conn-1",
             None,
         ))
         .unwrap();
-    writer.write_field_id(1);
+    writer.write_field_id(4);
     writer.write_unsigned_leb128(1);
     write_test_decimal_data_chunk_wrapper(&mut writer);
-    writer.write_field_id(2);
-    writer.write_unsigned_leb128(0);
+    writer.write_field_id(5);
+    writer.write_hugeint(0);
     writer.write_field_id(DUCKDB_MESSAGE_TERMINATOR_FIELD_ID);
 
-    let QuackResponse::Fetch(response) =
+    let QuackResponse::Prepare(response) =
         QuackResponse::from_duckdb_binary(&writer.finish()).unwrap()
     else {
-        panic!("expected fetch response");
+        panic!("expected prepare response");
     };
     assert_eq!(response.results[0].column_types, vec!["DECIMAL(5,2)"]);
     assert_eq!(
@@ -1829,22 +1843,22 @@ fn decodes_quack_special_scalar_data_chunk_values() {
     let mut writer = DuckDbBinaryWriter::default();
     writer
         .write_object(&duckdb_response_header(
-            MessageType::FetchResponse,
+            MessageType::PrepareResponse,
             "conn-1",
             None,
         ))
         .unwrap();
-    writer.write_field_id(1);
+    writer.write_field_id(4);
     writer.write_unsigned_leb128(1);
     write_test_special_scalar_data_chunk_wrapper(&mut writer);
-    writer.write_field_id(2);
-    writer.write_unsigned_leb128(0);
+    writer.write_field_id(5);
+    writer.write_hugeint(0);
     writer.write_field_id(DUCKDB_MESSAGE_TERMINATOR_FIELD_ID);
 
-    let QuackResponse::Fetch(response) =
+    let QuackResponse::Prepare(response) =
         QuackResponse::from_duckdb_binary(&writer.finish()).unwrap()
     else {
-        panic!("expected fetch response");
+        panic!("expected prepare response");
     };
     assert_eq!(
         response.results[0].column_types,
@@ -1903,22 +1917,22 @@ fn decodes_quack_nested_data_chunk_values() {
     let mut writer = DuckDbBinaryWriter::default();
     writer
         .write_object(&duckdb_response_header(
-            MessageType::FetchResponse,
+            MessageType::PrepareResponse,
             "conn-1",
             None,
         ))
         .unwrap();
-    writer.write_field_id(1);
+    writer.write_field_id(4);
     writer.write_unsigned_leb128(1);
     write_test_nested_data_chunk_wrapper(&mut writer);
-    writer.write_field_id(2);
-    writer.write_unsigned_leb128(0);
+    writer.write_field_id(5);
+    writer.write_hugeint(0);
     writer.write_field_id(DUCKDB_MESSAGE_TERMINATOR_FIELD_ID);
 
-    let QuackResponse::Fetch(response) =
+    let QuackResponse::Prepare(response) =
         QuackResponse::from_duckdb_binary(&writer.finish()).unwrap()
     else {
-        panic!("expected fetch response");
+        panic!("expected prepare response");
     };
     assert_eq!(
         response.results[0].column_types,
@@ -2348,22 +2362,22 @@ fn decodes_quack_sequence_and_dictionary_data_chunk_values() {
     let mut writer = DuckDbBinaryWriter::default();
     writer
         .write_object(&duckdb_response_header(
-            MessageType::FetchResponse,
+            MessageType::PrepareResponse,
             "conn-1",
             None,
         ))
         .unwrap();
-    writer.write_field_id(1);
+    writer.write_field_id(4);
     writer.write_unsigned_leb128(1);
     write_test_compressed_data_chunk_wrapper(&mut writer);
-    writer.write_field_id(2);
-    writer.write_unsigned_leb128(0);
+    writer.write_field_id(5);
+    writer.write_hugeint(0);
     writer.write_field_id(DUCKDB_MESSAGE_TERMINATOR_FIELD_ID);
 
-    let QuackResponse::Fetch(response) =
+    let QuackResponse::Prepare(response) =
         QuackResponse::from_duckdb_binary(&writer.finish()).unwrap()
     else {
-        panic!("expected fetch response");
+        panic!("expected prepare response");
     };
 
     assert_eq!(response.results[0].column_types, vec!["INTEGER", "VARCHAR"]);
@@ -2741,12 +2755,12 @@ fn rejects_quack_binary_result_payloads_that_still_need_decoders() {
     let mut writer = DuckDbBinaryWriter::default();
     writer
         .write_object(&duckdb_response_header(
-            MessageType::FetchResponse,
+            MessageType::PrepareResponse,
             "conn-1",
             None,
         ))
         .unwrap();
-    writer.write_field_id(1);
+    writer.write_field_id(4);
     writer.write_unsigned_leb128(1);
     writer.output.push(1);
     writer.write_field_id(300);
@@ -2828,7 +2842,7 @@ fn models_quack_connection_flow_without_server_roundtrip() {
     let server_err = prepare.validate_response(&server_error).unwrap_err();
     assert!(format!("{server_err}").contains("Authentication failed"));
 
-    let fetch = connection.fetch_request(123);
+    let fetch = connection.fetch_request(123, 1);
     assert_eq!(fetch.message_type(), MessageType::FetchRequest);
     assert_eq!(fetch.expected_response_type(), MessageType::FetchResponse);
 
@@ -4240,6 +4254,8 @@ fn live_quack_merge_adjacent_compaction_when_enabled() {
                 max_value: Some("3".into()),
                 contains_nan: Some(false),
                 extra_stats: None,
+                min_is_exact: None,
+                max_is_exact: None,
             }];
             let new_snapshot = catalog
                 .commit_merge_adjacent_compaction(MergeAdjacentCompactionCommit {
@@ -4585,6 +4601,8 @@ fn live_quack_rewrite_data_files_when_enabled() {
                     max_value: Some("3".into()),
                     contains_nan: Some(false),
                     extra_stats: None,
+                    min_is_exact: None,
+                    max_is_exact: None,
                 }],
                 variant_stats: Vec::new(),
                 partition_id: None,
@@ -4592,6 +4610,7 @@ fn live_quack_rewrite_data_files_when_enabled() {
                 encryption_key: None,
                 mapping_id: None,
                 partial_max: None,
+                row_group_count: None,
             };
             let new_snapshot = catalog
                 .commit_rewrite_data_files(RewriteDataFilesCommit {
@@ -4912,6 +4931,7 @@ fn live_quack_materialized_overwrite_schedules_delete_cleanup_with_table_path_wh
                         footer_size: None,
                         partial_max: Some(SnapshotId(1)),
                         overwritten_delete_file_id: Some(DeleteFileId(10)),
+                        row_group_count: None,
                     }],
                     inlined_file_deletions: Vec::new(),
                     inlined_data_appends: Vec::new(),
@@ -4985,6 +5005,7 @@ fn live_quack_create_drop_table_commits_ducklake_metadata_when_enabled() {
             let catalog = QuackCatalog::try_new(uri, token).unwrap();
             for table in [
                 "ducklake_inlined_data_10_2",
+                "ducklake_metadata",
                 "ducklake_inlined_data_tables",
                 "ducklake_delete_file",
                 "ducklake_data_file",
@@ -5081,6 +5102,18 @@ fn live_quack_create_drop_table_commits_ducklake_metadata_when_enabled() {
                          table_id BIGINT, table_name VARCHAR, schema_version BIGINT \
                      )",
                 )
+                .await
+                .unwrap();
+            catalog
+                .query_sql(
+                    "CREATE TEMP TABLE ducklake_metadata( \
+                         key VARCHAR, value VARCHAR, scope VARCHAR, scope_id BIGINT \
+                     )",
+                )
+                .await
+                .unwrap();
+            catalog
+                .query_sql("INSERT INTO ducklake_metadata VALUES ('version', '1.0', NULL, NULL)")
                 .await
                 .unwrap();
             catalog
@@ -5282,6 +5315,7 @@ fn live_quack_create_drop_table_commits_ducklake_metadata_when_enabled() {
 
             for table in [
                 "ducklake_inlined_data_10_2",
+                "ducklake_metadata",
                 "ducklake_inlined_data_tables",
                 "ducklake_delete_file",
                 "ducklake_data_file",
@@ -5325,6 +5359,7 @@ fn live_quack_create_drop_schema_commits_ducklake_metadata_when_enabled() {
             let catalog = QuackCatalog::try_new(uri, token).unwrap();
             for table in [
                 "ducklake_inlined_data_11_3",
+                "ducklake_metadata",
                 "ducklake_inlined_data_tables",
                 "ducklake_delete_file",
                 "ducklake_data_file",
@@ -5432,6 +5467,18 @@ fn live_quack_create_drop_schema_commits_ducklake_metadata_when_enabled() {
                          table_id BIGINT, table_name VARCHAR, schema_version BIGINT \
                      )",
                 )
+                .await
+                .unwrap();
+            catalog
+                .query_sql(
+                    "CREATE TEMP TABLE ducklake_metadata( \
+                         key VARCHAR, value VARCHAR, scope VARCHAR, scope_id BIGINT \
+                     )",
+                )
+                .await
+                .unwrap();
+            catalog
+                .query_sql("INSERT INTO ducklake_metadata VALUES ('version', '1.0', NULL, NULL)")
                 .await
                 .unwrap();
             catalog
@@ -5647,6 +5694,7 @@ fn live_quack_create_drop_schema_commits_ducklake_metadata_when_enabled() {
 
             for table in [
                 "ducklake_inlined_data_11_3",
+                "ducklake_metadata",
                 "ducklake_inlined_data_tables",
                 "ducklake_delete_file",
                 "ducklake_data_file",
@@ -7109,6 +7157,8 @@ fn live_quack_add_column_default_commits_column_and_table_stats_when_enabled() {
                         min_value: Some("hello".into()),
                         max_value: Some("hello".into()),
                         extra_stats: None,
+                        min_is_exact: None,
+                        max_is_exact: None,
                     }],
                     commit_message: "quack add defaulted column".into(),
                 })
@@ -9162,4 +9212,148 @@ fn live_quack_server_roundtrip_when_enabled() {
 fn validates_token_length_like_server_reference() {
     assert!(validate_token("abcd").is_ok());
     assert!(format!("{}", validate_token("abc").unwrap_err()).contains("at least 4"));
+}
+
+#[test]
+fn decodes_quack_fetch_response_chunk_blob() {
+    // A wrapped chunk is a presence byte and field 300 around the bare
+    // chunk object, plus the wrapper's own terminator.
+    let mut wrapped = DuckDbBinaryWriter::default();
+    write_test_data_chunk_wrapper(&mut wrapped);
+    let wrapped = wrapped.finish();
+    let bare_chunk = &wrapped[3..wrapped.len() - 2];
+
+    let mut writer = DuckDbBinaryWriter::default();
+    writer
+        .write_object(&duckdb_response_header(
+            MessageType::FetchResponse,
+            "conn-1",
+            None,
+        ))
+        .unwrap();
+    writer.write_field_id(1);
+    writer.write_unsigned_leb128(2);
+    writer.write_field_id(3);
+    writer.write_unsigned_leb128(4);
+    writer.write_field_id(DUCKDB_MESSAGE_TERMINATOR_FIELD_ID);
+    writer.output.extend_from_slice(bare_chunk);
+    writer.output.extend_from_slice(bare_chunk);
+
+    let QuackResponse::Fetch(response) =
+        QuackResponse::from_duckdb_binary(&writer.finish()).unwrap()
+    else {
+        panic!("expected fetch response");
+    };
+    assert_eq!(response.batch_index, Some(4));
+    assert_eq!(response.total_batches, None);
+    assert_eq!(response.results.len(), 2);
+    assert_eq!(response.results[1].rows.len(), 3);
+
+    // The terminal response has no chunks and reports the batch total.
+    let mut writer = DuckDbBinaryWriter::default();
+    writer
+        .write_object(&duckdb_response_header(
+            MessageType::FetchResponse,
+            "conn-1",
+            None,
+        ))
+        .unwrap();
+    writer.write_field_id(2);
+    writer.write_unsigned_leb128(4);
+    writer.write_field_id(DUCKDB_MESSAGE_TERMINATOR_FIELD_ID);
+    let QuackResponse::Fetch(response) =
+        QuackResponse::from_duckdb_binary(&writer.finish()).unwrap()
+    else {
+        panic!("expected fetch response");
+    };
+    assert!(response.results.is_empty());
+    assert_eq!(response.total_batches, Some(4));
+}
+
+#[test]
+fn decodes_quack_error_response_details() {
+    let mut writer = DuckDbBinaryWriter::default();
+    writer
+        .write_object(&duckdb_response_header(
+            MessageType::ErrorResponse,
+            "",
+            None,
+        ))
+        .unwrap();
+    writer.write_field_id(1);
+    writer.write_string("Table missing");
+    writer.write_field_id(2);
+    writer.write_string("Catalog");
+    writer.write_field_id(3);
+    writer.write_unsigned_leb128(1);
+    writer.write_field_id(0);
+    writer.write_string("name");
+    writer.write_field_id(1);
+    writer.write_string("t");
+    writer.write_field_id(DUCKDB_MESSAGE_TERMINATOR_FIELD_ID);
+    writer.write_field_id(4);
+    writer.output.push(1);
+    writer.write_field_id(DUCKDB_MESSAGE_TERMINATOR_FIELD_ID);
+    let QuackResponse::Error(response) =
+        QuackResponse::from_duckdb_binary(&writer.finish()).unwrap()
+    else {
+        panic!("expected error response");
+    };
+    assert_eq!(response.message, "Table missing");
+}
+
+#[test]
+fn decodes_duckdb_v2_string_vector_layout() {
+    let mut writer = DuckDbBinaryWriter::default();
+    writer
+        .write_object(&duckdb_response_header(
+            MessageType::FetchResponse,
+            "conn-1",
+            None,
+        ))
+        .unwrap();
+    writer.write_field_id(1);
+    writer.write_unsigned_leb128(1);
+    writer.write_field_id(DUCKDB_MESSAGE_TERMINATOR_FIELD_ID);
+    // One VARCHAR column with rows 'ab', NULL, ''.
+    writer.write_field_id(100);
+    writer.write_unsigned_leb128(3);
+    writer.write_field_id(101);
+    writer.write_unsigned_leb128(1);
+    write_duckdb_logical_type(&mut writer, 25);
+    writer.write_field_id(102);
+    writer.write_unsigned_leb128(1);
+    writer.write_field_id(100);
+    writer.output.push(1);
+    writer.write_field_id(101);
+    writer.write_unsigned_leb128(8);
+    writer
+        .output
+        .extend_from_slice(&[0b101, 0, 0, 0, 0, 0, 0, 0]);
+    writer.write_field_id(107);
+    writer.write_unsigned_leb128(2);
+    writer.write_field_id(108);
+    writer.write_unsigned_leb128(12);
+    for len in [2u32, 0, 0] {
+        writer.output.extend_from_slice(&len.to_le_bytes());
+    }
+    writer.write_field_id(109);
+    writer.write_unsigned_leb128(2);
+    writer.output.extend_from_slice(b"ab");
+    writer.write_field_id(DUCKDB_MESSAGE_TERMINATOR_FIELD_ID);
+    writer.write_field_id(DUCKDB_MESSAGE_TERMINATOR_FIELD_ID);
+
+    let QuackResponse::Fetch(response) =
+        QuackResponse::from_duckdb_binary(&writer.finish()).unwrap()
+    else {
+        panic!("expected fetch response");
+    };
+    assert_eq!(
+        response.results[0].rows,
+        vec![
+            vec![DuckDbValue::Utf8("ab".into())],
+            vec![DuckDbValue::Null],
+            vec![DuckDbValue::Utf8(String::new())],
+        ]
+    );
 }

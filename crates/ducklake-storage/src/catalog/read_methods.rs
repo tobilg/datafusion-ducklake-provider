@@ -469,6 +469,16 @@ macro_rules! impl_catalog_backend_read_methods_direct {
         }
 
         catalog_async_method! { |this|
+            fn inlined_tables_for_table(
+                &self,
+                table: ducklake_catalog::TableId,
+            ) -> $crate::Result<Vec<ducklake_catalog::InlinedDataTableRef>> {
+                $crate::catalog_async_query_methods::AsyncReadQueryExecutor::run_read_query(this, &$crate::embedded_reads::inlined_tables_for_table(table))
+                    .await
+            }
+        }
+
+        catalog_async_method! { |this|
             fn inlined_tables(
                 &self,
                 table: ducklake_catalog::TableId,

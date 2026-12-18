@@ -2228,6 +2228,7 @@ async fn ducklake_add_data_files(
         encryption_key: None,
         mapping_id: None,
         partial_max: None,
+        row_group_count: None,
     };
     backend
         .commit_append_files(vec![file])

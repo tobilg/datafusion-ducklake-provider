@@ -56,7 +56,7 @@ four catalog families used by the current DuckLake reference ecosystem.
 | SQLite | `sqlite` (default) | Supported with `DATA_PATH` | Supported | Supported | Supported | Supported | Covered by unit, provider, direct replay, and SQLite oracle suites | Bundled SQLite through `rusqlite`; best default for local use and examples. |
 | DuckDB-file | `duckdb` | Supported; defaults data path to `<metadata>.files/` | Supported | Supported | Supported | Supported | Covered by DuckDB-file oracle suites | Uses the bundled `duckdb` crate and is intentionally checked separately because native rebuilds are expensive. |
 | Postgres | `postgres` | Supported with `DATA_PATH` and remote DDL permissions | Supported | Supported | Supported | Supported | Covered by Postgres/MinIO live tests | Remote catalog backend; object-store access is still configured on the DataFusion client side. |
-| Quack | `quack` | Supported with `DATA_PATH` and a DuckDB Quack server that can create metadata objects | Supported | Supported | Supported | Supported | Covered by Quack live tests | Client-only Quack protocol backend. Metadata commits use `auto`, `client`, or `server_required` mode; server-side mode only changes metadata commit execution. |
+| Quack | `quack` | Supported with `DATA_PATH` and a DuckDB Quack server that can create metadata objects | Supported | Supported | Supported | Supported | Covered by Quack live tests | Client-only Quack protocol backend for protocol version 3, which DuckDB `2.0` servers speak. Metadata commits use `auto`, `client`, or `server_required` mode; server-side mode only changes metadata commit execution. |
 
 Feature model:
 

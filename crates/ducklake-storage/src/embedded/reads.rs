@@ -429,6 +429,18 @@ pub(crate) fn name_mappings(mapping: MappingId) -> ReadQuery<NameMappingEntry> {
     }
 }
 
+pub(crate) fn inlined_tables_for_table(table: TableId) -> ReadQuery<InlinedDataTableRef> {
+    ReadQuery {
+        sql: Cow::Borrowed(
+            "SELECT table_id, table_name, schema_version \
+             FROM {ducklake_inlined_data_tables} \
+             WHERE table_id = ?1 ORDER BY schema_version, table_name",
+        ),
+        params: vec![table.0],
+        map: inlined_data_table_ref,
+    }
+}
+
 pub(crate) fn inlined_tables(
     table: TableId,
     schema_version: i64,
@@ -584,6 +596,8 @@ pub(crate) fn file_column_stats(row: &dyn EmbeddedRow) -> Result<FileColumnStats
         max_value: row.get_opt_string(7)?,
         contains_nan: row.get_opt_bool(8)?,
         extra_stats: row.get_opt_string(9)?,
+        min_is_exact: None,
+        max_is_exact: None,
     })
 }
 
@@ -622,6 +636,8 @@ pub(crate) fn table_column_stats_row(row: &dyn EmbeddedRow) -> Result<TableColum
         min_value: row.get_opt_string(4)?,
         max_value: row.get_opt_string(5)?,
         extra_stats: row.get_opt_string(6)?,
+        min_is_exact: None,
+        max_is_exact: None,
     })
 }
 

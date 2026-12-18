@@ -808,6 +808,109 @@ async fn postgres_backend_reads_inlined_rows() {
     fixture.cleanup().await;
 }
 
+/// DuckDB writes a 1.0 catalog with inlined rows, the provider migrates it to
+/// 1.1 and writes to it, and DuckDB reads the result.
+#[tokio::test]
+async fn postgres_backend_migrates_duckdb_v1_0_catalog_to_v1_1() {
+    let Some(fixture) = DuckDbPostgresFixture::try_new_v1_0_inlined().await else {
+        return;
+    };
+    let version = || async {
+        let (client, connection) = tokio_postgres::connect(fixture.dsn(), NoTls).await.unwrap();
+        tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        let version: String = client
+            .query_one(
+                &format!(
+                    "SELECT value FROM {}.ducklake_metadata WHERE key = 'version'",
+                    quote_ident(fixture.metadata_schema())
+                ),
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        version
+    };
+    assert_eq!(version().await, "1.0");
+
+    let attach = |options: &str| {
+        format!(
+            "ATTACH 'ducklake:postgres:{}' AS lake (DATA_PATH '{}', METADATA_SCHEMA '{}'{options})",
+            escape_sql_literal(fixture.dsn()),
+            escape_sql_path(&fixture.data_path),
+            escape_sql_literal(fixture.metadata_schema()),
+        )
+    };
+    let rows = |ctx: SessionContext| async move {
+        let batches = ducklake_sql(
+            &ctx,
+            "SELECT id, name FROM lake.main.pg_inlined_numbers ORDER BY id",
+        )
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+        batches
+            .iter()
+            .flat_map(|batch| {
+                let ids = batch
+                    .column(0)
+                    .as_any()
+                    .downcast_ref::<Int32Array>()
+                    .unwrap();
+                let names = string_values(batch.column(1).as_ref());
+                (0..batch.num_rows())
+                    .map(|row| (ids.value(row), names[row].clone()))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
+    let expected = vec![(1, "alpha".to_string()), (3, "gamma".to_string())];
+
+    // Without a migration request the catalog stays at 1.0 and is usable.
+    let ctx = SessionContext::new();
+    ducklake_sql(&ctx, &attach(""))
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    assert_eq!(rows(ctx).await, expected);
+    assert_eq!(version().await, "1.0");
+
+    let ctx = SessionContext::new();
+    ducklake_sql(&ctx, &attach(", AUTOMATIC_MIGRATION true"))
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    assert_eq!(version().await, "1.1");
+    assert_eq!(rows(ctx.clone()).await, expected);
+    ducklake_sql(
+        &ctx,
+        "INSERT INTO lake.main.pg_inlined_numbers VALUES (4, 'delta')",
+    )
+    .await
+    .unwrap()
+    .collect()
+    .await
+    .unwrap();
+
+    assert_eq!(
+        fixture.duckdb_query_rows("SELECT id, name FROM lake.pg_inlined_numbers ORDER BY id"),
+        vec![
+            (1, "alpha".to_string()),
+            (3, "gamma".to_string()),
+            (4, "delta".to_string()),
+        ]
+    );
+    fixture.cleanup().await;
+}
+
 #[tokio::test]
 async fn postgres_backend_truncates_inlined_rows() {
     let Some(fixture) = PostgresFixture::try_new().await else {
@@ -3229,10 +3332,7 @@ async fn postgres_inlined_truncate_counts(fixture: &PostgresFixture) -> (i64, i6
         .get(0);
     let active_rows: i64 = client
         .query_one(
-            &format!(
-                "SELECT COUNT(*) FROM {schema}.{inlined_table} WHERE {} IS NULL",
-                inlined_system_column("end_snapshot")
-            ),
+            &format!("SELECT COUNT(*) FROM {schema}.{inlined_table} WHERE end_snapshot IS NULL"),
             &[],
         )
         .await
@@ -3342,6 +3442,18 @@ impl DuckDbPostgresFixture {
         .await
     }
 
+    /// A catalog in the DuckLake 1.0 format, with rows inlined in it.
+    async fn try_new_v1_0_inlined() -> Option<Self> {
+        Self::try_new_with_attach_options(
+            "CREATE TABLE lake.pg_inlined_numbers(id INTEGER, name VARCHAR); \
+             INSERT INTO lake.pg_inlined_numbers VALUES (1, 'alpha'), (2, 'beta'), (3, 'gamma'); \
+             DELETE FROM lake.pg_inlined_numbers WHERE id = 2;",
+            10,
+            ", DUCKLAKE_VERSION '1.0'",
+        )
+        .await
+    }
+
     async fn try_new_with_schema_evolution() -> Option<Self> {
         Self::try_new_with_table_sql(
             "CREATE TABLE lake.pg_numbers(id INTEGER, name VARCHAR); \
@@ -3359,6 +3471,14 @@ impl DuckDbPostgresFixture {
     async fn try_new_with_table_sql_and_inlining_limit(
         table_sql: &str,
         data_inlining_row_limit: i64,
+    ) -> Option<Self> {
+        Self::try_new_with_attach_options(table_sql, data_inlining_row_limit, "").await
+    }
+
+    async fn try_new_with_attach_options(
+        table_sql: &str,
+        data_inlining_row_limit: i64,
+        attach_options: &str,
     ) -> Option<Self> {
         let dsn = match std::env::var(POSTGRES_DSN_ENV) {
             Ok(dsn) => dsn,
@@ -3381,7 +3501,7 @@ impl DuckDbPostgresFixture {
              LOAD postgres; \
              INSTALL ducklake; \
              LOAD ducklake; \
-             ATTACH 'ducklake:postgres:{}' AS lake (DATA_PATH '{}', METADATA_SCHEMA '{}', DATA_INLINING_ROW_LIMIT {}); \
+             ATTACH 'ducklake:postgres:{}' AS lake (DATA_PATH '{}', METADATA_SCHEMA '{}', DATA_INLINING_ROW_LIMIT {}{attach_options}); \
              {table_sql}",
             escape_sql_literal(&fixture.dsn),
             escape_sql_path(&fixture.data_path),
@@ -3895,6 +4015,9 @@ async fn create_catalog_schema(
                 schema_version BIGINT,
                 next_catalog_id BIGINT,
                 next_file_id BIGINT
+            );
+            CREATE TABLE {schema}.ducklake_partition_info(
+                partition_id BIGINT, table_id BIGINT, begin_snapshot BIGINT, end_snapshot BIGINT
             );
             CREATE TABLE {schema}.ducklake_schema_versions(
                 begin_snapshot BIGINT,

@@ -579,6 +579,11 @@ pub trait CatalogBackend: Send + Sync {
         table: ducklake_catalog::TableId,
         schema_version: i64,
     ) -> Result<Vec<InlinedDataTableRef>>;
+    /// Every inlined data table of `table`, across schema versions.
+    async fn inlined_tables_for_table(
+        &self,
+        table: ducklake_catalog::TableId,
+    ) -> Result<Vec<InlinedDataTableRef>>;
     async fn inlined_file_deletions_at(
         &self,
         table: ducklake_catalog::TableId,

@@ -219,6 +219,17 @@ impl_async_commit_ops!(
             )
             .await
             .map_err(pg_err)?;
+            if postgres_table_exists(tx, this.metadata_schema, "ducklake_schema_versions").await? {
+                postgres_catalog_query_executor(tx, this.metadata_schema)
+                    .execute_catalog_command(
+                        &crate::catalog_queries::record_table_schema_versions(
+                            snapshot_id,
+                            schema_version,
+                            true,
+                        ),
+                    )
+                    .await?;
+            }
             Ok(())
         },
         insert_snapshot_change = |this, tx, snapshot_id, changes_made, commit_message| async {

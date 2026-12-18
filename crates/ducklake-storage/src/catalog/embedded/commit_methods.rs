@@ -48,6 +48,16 @@ macro_rules! impl_embedded_sync_commit_ops {
                         next_file_id,
                     ),
                 )?;
+                if $table_exists(tx, "ducklake_schema_versions")? {
+                    execute_catalog_command(
+                        tx,
+                        &$crate::catalog_queries::record_table_schema_versions(
+                            snapshot_id,
+                            schema_version,
+                            $table_exists(tx, "ducklake_partition_info")?,
+                        ),
+                    )?;
+                }
                 Ok(())
             }
 
@@ -274,7 +284,28 @@ macro_rules! impl_embedded_sync_table_data_commit_ops {
                     $crate::embedded_reads::quote_identifier,
                     $crate::embedded_reads::quote_identifier,
                     |table_id, schema_version| {
-                        Ok(run_catalog_query(
+                        let records_schema_versions =
+                            <$ops as $crate::commit::SyncCommitOps>::table_exists(
+                                self,
+                                tx,
+                                "ducklake_schema_versions",
+                            )?;
+                        let schema_version = if records_schema_versions {
+                            run_catalog_query(
+                                tx,
+                                &$crate::catalog_queries::inlined_data_schema_version(
+                                    table_id,
+                                    schema_version,
+                                ),
+                                $crate::catalog_queries::i64_value,
+                            )?
+                            .into_iter()
+                            .next()
+                            .unwrap_or(schema_version)
+                        } else {
+                            schema_version
+                        };
+                        let existing = run_catalog_query(
                             tx,
                             &$crate::catalog_queries::inlined_data_table_name(
                                 table_id,
@@ -283,7 +314,8 @@ macro_rules! impl_embedded_sync_table_data_commit_ops {
                             $crate::catalog_queries::string_value,
                         )?
                         .into_iter()
-                        .next())
+                        .next();
+                        Ok((schema_version, existing))
                     },
                     |table_id, table_name, schema_version| {
                         execute_catalog_command(

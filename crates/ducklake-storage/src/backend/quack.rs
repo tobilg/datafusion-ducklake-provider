@@ -792,9 +792,9 @@ impl QuackCatalog {
         let mut chunks = prepare.results;
 
         if prepare.needs_more_fetch {
-            loop {
+            for batch_index in 1u64.. {
                 let response = client
-                    .send(&connection.fetch_request(result_uuid))
+                    .send(&connection.fetch_request(result_uuid, batch_index))
                     .await
                     .map_err(|err| {
                         StorageError::Backend(format!("Quack query {sql:?} fetch failed: {err}"))
@@ -894,6 +894,8 @@ fn quack_error_invalidates_connection(err: &StorageError) -> bool {
         && (message.contains("failed to send Quack request")
             || message.contains("failed to read Quack response body")
             || message.contains("Quack server returned HTTP status")
+            || message.contains("Connection heartbeat lease expired")
+            || message.contains("Invalid connection id")
             || message.contains("truncated Quack DuckDB binary message")
             || message.contains("trailing bytes in Quack binary message"))
 }
@@ -964,7 +966,7 @@ const QUACK_STAGED_TABLES: &[(&str, &str)] = &[
          record_count BIGINT, file_size_bytes BIGINT, footer_size BIGINT, \
          row_id_start BIGINT, partition_id BIGINT, encryption_key VARCHAR, \
          mapping_id UBIGINT, partial_max BIGINT, begin_snapshot BIGINT, \
-         compaction_id BIGINT",
+         compaction_id BIGINT, row_group_count BIGINT, created_by_ducklake BOOLEAN",
     ),
     (
         "ducklake_staged_data_file_column_stats",
@@ -972,7 +974,7 @@ const QUACK_STAGED_TABLES: &[(&str, &str)] = &[
          column_size_bytes BIGINT, has_num_values BOOLEAN, num_values BIGINT, \
          has_null_count BOOLEAN, null_count BIGINT, has_min BOOLEAN, min_value VARCHAR, \
          has_max BOOLEAN, max_value VARCHAR, has_contains_nan BOOLEAN, contains_nan BOOLEAN, \
-         any_valid BOOLEAN, extra_stats VARCHAR",
+         any_valid BOOLEAN, extra_stats VARCHAR, min_is_exact BOOLEAN, max_is_exact BOOLEAN",
     ),
     (
         "ducklake_staged_data_file_partition",
@@ -985,7 +987,8 @@ const QUACK_STAGED_TABLES: &[(&str, &str)] = &[
          file_size_bytes BIGINT, footer_size BIGINT, encryption_key VARCHAR, \
          begin_snapshot BIGINT, max_snapshot BIGINT, source VARCHAR, \
          overwrites_existing_delete BOOLEAN, overwrite_delete_file_id BIGINT, \
-         overwrite_delete_file_path VARCHAR, attached_local_file_id BIGINT",
+         overwrite_delete_file_path VARCHAR, attached_local_file_id BIGINT, \
+         row_group_count BIGINT",
     ),
     (
         "ducklake_staged_inlined_data",
@@ -1001,7 +1004,7 @@ const QUACK_STAGED_TABLES: &[(&str, &str)] = &[
          has_num_values BOOLEAN, num_values BIGINT, has_null_count BOOLEAN, \
          null_count BIGINT, has_min BOOLEAN, min_value VARCHAR, has_max BOOLEAN, \
          max_value VARCHAR, has_contains_nan BOOLEAN, contains_nan BOOLEAN, \
-         any_valid BOOLEAN, extra_stats VARCHAR",
+         any_valid BOOLEAN, extra_stats VARCHAR, min_is_exact BOOLEAN, max_is_exact BOOLEAN",
     ),
     (
         "ducklake_staged_inlined_delete",
@@ -1016,6 +1019,7 @@ const QUACK_STAGED_TABLES: &[(&str, &str)] = &[
         "path VARCHAR, data_file_id BIGINT",
     ),
     ("ducklake_staged_tables_deleted_from", "table_id BIGINT"),
+    ("ducklake_staged_tables_delete_attempted", "table_id BIGINT"),
     (
         "ducklake_staged_flushed_inlined",
         "inlined_table_name VARCHAR, schema_version BIGINT, flush_snapshot_id BIGINT",
@@ -1369,7 +1373,7 @@ fn quack_staged_data_file_sql(
         .map_err(|_| StorageError::Backend("DuckLake staged append file order overflow".into()))?;
     Ok(format!(
         "INSERT INTO ducklake_staged_data_file VALUES \
-         ({}, {}, {}, {}, false, 'parquet', {}, {}, {}, {}, {}, {}, {}, {}, {}, NULL);",
+         ({}, {}, {}, {}, false, 'parquet', {}, {}, {}, {}, {}, {}, {}, {}, {}, NULL, {}, {});",
         local_file_id,
         file.table_id.0,
         file_order,
@@ -1383,13 +1387,17 @@ fn quack_staged_data_file_sql(
         quack_opt_i64_sql(file.mapping_id.map(|id| id.0)),
         quack_opt_i64_sql(file.partial_max.map(|snapshot| snapshot.0)),
         plan.begin_snapshot,
+        quack_opt_i64_sql(file.row_group_count),
+        // Only a file added from outside has a name mapping; the server
+        // must not delete such a file when the commit fails.
+        quack_sql_bool(file.mapping_id.is_none()),
     ))
 }
 
 fn quack_staged_file_column_stats_sql(local_file_id: i64, stats: &FileColumnStats) -> String {
     format!(
         "INSERT INTO ducklake_staged_data_file_column_stats VALUES \
-         ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {});",
+         ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {});",
         local_file_id,
         stats.table_id.0,
         stats.column_id.0,
@@ -1406,6 +1414,8 @@ fn quack_staged_file_column_stats_sql(local_file_id: i64, stats: &FileColumnStat
         quack_opt_bool_sql(stats.contains_nan),
         quack_sql_bool(stats.value_count.unwrap_or(0) > stats.null_count.unwrap_or(0)),
         quack_opt_string_sql(stats.extra_stats.as_deref()),
+        quack_sql_bool(stats.min_is_exact.unwrap_or(false)),
+        quack_sql_bool(stats.max_is_exact.unwrap_or(false)),
     )
 }
 
@@ -1423,7 +1433,7 @@ fn quack_staged_delete_file_sql(
     let overwrites_existing_delete = file.overwritten_delete_file_id.is_some();
     Ok(format!(
         "INSERT INTO ducklake_staged_delete_file VALUES \
-         ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, 'REGULAR', {}, {}, NULL, {});",
+         ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, 'REGULAR', {}, {}, NULL, {}, {});",
         file.table_id.0,
         quack_opt_string_sql(Some(data_file_path)),
         file.data_file_id.0,
@@ -1438,6 +1448,7 @@ fn quack_staged_delete_file_sql(
         quack_sql_bool(overwrites_existing_delete),
         quack_opt_i64_sql(file.overwritten_delete_file_id.map(|id| id.0)),
         quack_opt_i64_sql(attached_local_file_id),
+        quack_opt_i64_sql(file.row_group_count),
     ))
 }
 
@@ -1891,6 +1902,17 @@ impl_async_commit_ops!(
                     next_file_id,
                 ))
                 .await?;
+            if catalog.table_exists("ducklake_schema_versions").await? {
+                catalog
+                    .execute_catalog_command(
+                        &crate::catalog_queries::record_table_schema_versions(
+                            snapshot_id,
+                            schema_version,
+                            true,
+                        ),
+                    )
+                    .await?;
+            }
             Ok(())
         },
         insert_snapshot_change = |_this, catalog, snapshot_id, changes_made, commit_message| async {

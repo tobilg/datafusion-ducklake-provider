@@ -2322,6 +2322,138 @@ fn live_quack_enabled() -> bool {
         .is_some_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE" | "yes" | "on"))
 }
 
+/// DuckDB writes a 1.0 catalog with inlined rows, the provider migrates it to
+/// 1.1 through Quack and writes to it, and DuckDB reads the result.
+#[tokio::test]
+async fn quack_live_migrates_duckdb_v1_0_catalog_to_v1_1_when_enabled() {
+    if !live_quack_enabled() {
+        eprintln!(
+            "skipping live Quack catalog migration test; set DUCKLAKE_QUACK_LIVE_TEST=1 to start DuckDB through scripts/start-quack-server.sh"
+        );
+        return;
+    }
+    let _quack_live_guard = quack_live_test_lock().lock().await;
+
+    let tempdir = TempDir::new().unwrap();
+    let catalog_path = tempdir.path().join("duckdb_v1_0.sqlite");
+    let data_path = tempdir.path().join("duckdb-v1-0-data");
+    let init_sql = tempdir.path().join("quack_duckdb_v1_0_fixture.sql");
+    fs::write(
+        &init_sql,
+        duckdb_produced_quack_inlined_fixture_sql(&catalog_path, &data_path).replace(
+            "DATA_INLINING_ROW_LIMIT 1000",
+            "DATA_INLINING_ROW_LIMIT 1000,\n  DUCKLAKE_VERSION '1.0'",
+        ),
+    )
+    .unwrap();
+
+    let port = free_local_port();
+    let quack_uri = format!("quack:localhost:{port}");
+    let mut server = QuackServer::start(&init_sql, &quack_uri);
+    server.wait_ready(&format!("127.0.0.1:{port}"));
+
+    let backend = QuackCatalog::try_new(quack_uri.clone(), QUACK_TOKEN)
+        .unwrap()
+        .with_metadata_catalog("ducklake_meta")
+        .unwrap();
+    let version = |backend: QuackCatalog| async move {
+        backend
+            .metadata()
+            .await
+            .unwrap()
+            .format_version()
+            .unwrap()
+            .as_str()
+            .to_string()
+    };
+    assert_eq!(version(backend.clone()).await, "1.0");
+
+    let attach = |options: &str| {
+        format!(
+            "ATTACH 'ducklake:quack:{quack_uri}' AS lake \
+             (TOKEN '{QUACK_TOKEN}', METADATA_CATALOG 'ducklake_meta'{options})"
+        )
+    };
+    let ids = |ctx: SessionContext| async move {
+        let batches = ducklake_sql(&ctx, "SELECT id FROM lake.main.inlined_numbers ORDER BY id")
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        batches
+            .iter()
+            .flat_map(|batch| {
+                batch
+                    .column(0)
+                    .as_any()
+                    .downcast_ref::<Int32Array>()
+                    .unwrap()
+                    .values()
+                    .to_vec()
+            })
+            .collect::<Vec<_>>()
+    };
+
+    // Without a migration request the catalog stays at 1.0 and is usable.
+    let ctx = SessionContext::new();
+    ducklake_sql(&ctx, &attach(""))
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    assert_eq!(ids(ctx).await, [1, 2, 3]);
+    assert_eq!(version(backend.clone()).await, "1.0");
+
+    let ctx = SessionContext::new();
+    ducklake_sql(&ctx, &attach(", AUTOMATIC_MIGRATION true"))
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    assert_eq!(version(backend.clone()).await, "1.1");
+    assert_eq!(ids(ctx.clone()).await, [1, 2, 3]);
+    ducklake_sql(
+        &ctx,
+        "INSERT INTO lake.main.inlined_numbers VALUES (4, 'delta')",
+    )
+    .await
+    .unwrap()
+    .collect()
+    .await
+    .unwrap();
+    assert_eq!(ids(ctx).await, [1, 2, 3, 4]);
+
+    // The server holds the catalog file; stop it before DuckDB opens it.
+    drop(server);
+    let output = Command::new("duckdb")
+        .args(["-no-init", "-batch", "-csv", "-noheader", "-c"])
+        .arg(format!(
+            "INSTALL ducklake; LOAD ducklake; ATTACH {} AS lake (DATA_PATH {}); \
+             SELECT id, label FROM lake.inlined_numbers ORDER BY id;",
+            duckdb_sql_string(&format!(
+                "ducklake:sqlite:{}",
+                catalog_path.to_string_lossy()
+            )),
+            duckdb_sql_string(&data_path.to_string_lossy())
+        ))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .collect::<Vec<_>>(),
+        ["1,alpha", "2,beta", "3,gamma", "4,delta"]
+    );
+}
+
 fn quack_live_test_lock() -> &'static tokio::sync::Mutex<()> {
     static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
@@ -2753,6 +2885,7 @@ fn quack_refresh_append_file(expected_snapshot: SnapshotId) -> AppendFile {
         encryption_key: None,
         mapping_id: None,
         partial_max: None,
+        row_group_count: None,
     }
 }
 
@@ -3059,6 +3192,8 @@ INSERT INTO ducklake_metadata VALUES
   ('version', '1.0', NULL, NULL),
   ('data_path', {}, NULL, NULL),
   ('data_inlining_row_limit', '0', NULL, NULL);
+
+CREATE TABLE ducklake_schema_versions(begin_snapshot BIGINT, schema_version BIGINT, table_id BIGINT);
 
 CREATE TABLE ducklake_snapshot(
   snapshot_id BIGINT,

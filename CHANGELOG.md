@@ -17,6 +17,18 @@ The Rust crates follow semantic versioning. The project is licensed under MIT.
 - In `1.1` catalogs, top-level column names starting with `_ducklake_` are
   reserved, and inlined data tables use the `_ducklake_row_id`,
   `_ducklake_begin_snapshot` and `_ducklake_end_snapshot` system columns.
+- In `1.1` catalogs, data files and Parquet delete files record their
+  `row_group_count`, and file and table column statistics record
+  `min_is_exact` and `max_is_exact`. `AppendFile`, `DeleteFileCommit`,
+  `FileColumnStats` and `TableColumnStats` gain the matching fields.
+- Fixed inlined rows that could no longer be read after a later schema change
+  anywhere in the catalog, such as creating another table. Table creation and
+  column or partitioning changes now record a `ducklake_schema_versions` row,
+  and a table keeps one inlined data table until its own columns change.
+  Catalogs written by earlier releases are read correctly without changes.
+- The Quack backend now speaks Quack protocol version 3 and reads the DuckDB
+  `2.0` string vector layout, so it needs a DuckDB `2.0` Quack server.
+  Server-side commits stage the columns the DuckLake `1.1` extension expects.
 - `ducklake_catalog::SUPPORTED_VERSION` is replaced by `DuckLakeVersion`, and
   `DuckLakeCatalogInitOptions` gains `ducklake_version` and
   `default_new_catalog_version`.

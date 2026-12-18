@@ -2801,14 +2801,17 @@ pub(crate) fn ensure_inlined_data_table_sync<Lookup, Register, Create, Quote, Ta
     mut create_table: Create,
 ) -> Result<String>
 where
-    Lookup: FnMut(TableId, i64) -> Result<Option<String>>,
+    Lookup: FnMut(TableId, i64) -> Result<(i64, Option<String>)>,
     Register: FnMut(TableId, &str, i64) -> Result<()>,
     Create: FnMut(&str) -> Result<()>,
     Quote: FnMut(&str) -> String,
     TableIdentifier: FnMut(&str) -> String,
 {
     validate_inlined_column_names(columns, schema)?;
-    if let Some(table_name) = lookup_existing(table_id, schema_version)? {
+    // The lookup resolves the version this table's inlined data is
+    // registered under, which is not the catalog-wide `schema_version`.
+    let (schema_version, existing) = lookup_existing(table_id, schema_version)?;
+    if let Some(table_name) = existing {
         return Ok(table_name);
     }
 
@@ -2850,7 +2853,7 @@ pub(crate) async fn ensure_inlined_data_table_async<
 ) -> Result<String>
 where
     Lookup: FnMut(TableId, i64) -> LookupFut,
-    LookupFut: Future<Output = Result<Option<String>>>,
+    LookupFut: Future<Output = Result<(i64, Option<String>)>>,
     Register: FnMut(TableId, String, i64) -> RegisterFut,
     RegisterFut: Future<Output = Result<()>>,
     Create: FnMut(String) -> CreateFut,
@@ -2859,7 +2862,8 @@ where
     TableIdentifier: FnMut(&str) -> String,
 {
     validate_inlined_column_names(columns, schema)?;
-    if let Some(table_name) = lookup_existing(table_id, schema_version).await? {
+    let (schema_version, existing) = lookup_existing(table_id, schema_version).await?;
+    if let Some(table_name) = existing {
         return Ok(table_name);
     }
 

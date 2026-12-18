@@ -58,6 +58,7 @@ impl TestAppendFile {
             encryption_key: None,
             mapping_id: None,
             partial_max: None,
+            row_group_count: None,
         }
     }
 }
@@ -83,6 +84,8 @@ pub(crate) fn test_file_column_stats(
         max_value: Some(max_value.to_string()),
         contains_nan: Some(false),
         extra_stats: None,
+        min_is_exact: None,
+        max_is_exact: None,
     }
 }
 
@@ -129,6 +132,7 @@ impl TestDeleteFile {
             footer_size: self.footer_size,
             partial_max: None,
             overwritten_delete_file_id: self.overwritten_delete_file_id,
+            row_group_count: None,
         }
     }
 }

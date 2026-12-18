@@ -134,6 +134,8 @@ fn merges_table_column_stats_for_append() {
         min_value: Some("10".into()),
         max_value: Some("20".into()),
         extra_stats: Some("stale".into()),
+        min_is_exact: None,
+        max_is_exact: None,
     };
     let lower = file_column_stats(ColumnId(2), Some(3), Some(0), Some("5"), Some("12"));
     let upper = file_column_stats(ColumnId(2), Some(3), Some(1), Some("18"), Some("30"));
@@ -185,6 +187,8 @@ fn table_column_stats_existing_unknown_stays_unknown_after_false_append() {
         min_value: Some("10".into()),
         max_value: Some("20".into()),
         extra_stats: None,
+        min_is_exact: None,
+        max_is_exact: None,
     };
     let appended = file_column_stats(ColumnId(2), Some(3), Some(0), Some("5"), Some("12"));
 
@@ -214,6 +218,8 @@ fn table_column_stats_all_null_append_preserves_bounds() {
         min_value: Some("10".into()),
         max_value: Some("20".into()),
         extra_stats: None,
+        min_is_exact: None,
+        max_is_exact: None,
     };
     let all_null = file_column_stats(ColumnId(2), Some(0), Some(2), None, None);
 
@@ -271,6 +277,8 @@ fn table_column_stats_unknown_append_clears_bounds() {
         min_value: Some("10".into()),
         max_value: Some("20".into()),
         extra_stats: None,
+        min_is_exact: None,
+        max_is_exact: None,
     };
     let unknown = file_column_stats(ColumnId(2), Some(2), Some(0), None, None);
 
@@ -347,6 +355,8 @@ fn geometry_table_extra_stats_preserve_existing_with_all_null_append() {
             (None, None, None, None),
             &["point"],
         )),
+        min_is_exact: None,
+        max_is_exact: None,
     };
     let all_null = file_column_stats(ColumnId(2), Some(0), Some(3), None, None);
 
@@ -381,6 +391,8 @@ fn geometry_table_extra_stats_clear_on_non_null_missing_extra_stats() {
             (None, None, None, None),
             &["point"],
         )),
+        min_is_exact: None,
+        max_is_exact: None,
     };
     let missing = file_column_stats(ColumnId(2), Some(1), Some(0), None, None);
 
@@ -460,6 +472,8 @@ fn variant_table_extra_stats_intersect_existing_with_appended_files() {
         min_value: None,
         max_value: None,
         extra_stats: Some(existing_extra.into()),
+        min_is_exact: None,
+        max_is_exact: None,
     };
     let appended = file_variant_stats(DataFileId(12), "\"a\"", "int32", 1, 0, "5", "40");
 
@@ -493,6 +507,8 @@ fn variant_table_extra_stats_do_not_reappear_after_null_existing_stats() {
         min_value: None,
         max_value: None,
         extra_stats: None,
+        min_is_exact: None,
+        max_is_exact: None,
     };
     let appended = file_variant_stats(DataFileId(12), "\"a\"", "int32", 1, 0, "5", "40");
 
@@ -567,6 +583,8 @@ fn file_column_stats(
         max_value: max_value.map(str::to_string),
         contains_nan: Some(false),
         extra_stats: None,
+        min_is_exact: None,
+        max_is_exact: None,
     }
 }
 
@@ -589,6 +607,8 @@ fn file_geometry_stats(
         max_value: None,
         contains_nan: Some(false),
         extra_stats: Some(geometry_extra_stats(xy, zm, types)),
+        min_is_exact: None,
+        max_is_exact: None,
     }
 }
 

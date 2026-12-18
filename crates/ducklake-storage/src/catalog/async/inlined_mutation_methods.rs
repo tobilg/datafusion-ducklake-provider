@@ -276,16 +276,26 @@ where
         |value| executor.quote_inlined_identifier(value),
         |table_name| executor.inlined_data_table_identifier(table_name),
         |table_id, schema_version| async move {
-            executor
+            let schema_version = executor
+                .query_inlined_i64(crate::catalog_queries::inlined_data_schema_version_sql(
+                    &executor.inlined_metadata_table_identifier("ducklake_schema_versions"),
+                    &executor.inlined_metadata_table_identifier("ducklake_column"),
+                    table_id,
+                    schema_version,
+                ))
+                .await?;
+            let existing = executor
                 .query_optional_inlined_string(format!(
                     "SELECT table_name \
                      FROM {} \
-                     WHERE table_id = {} AND schema_version = {}",
+                     WHERE table_id = {} AND schema_version >= {} \
+                     ORDER BY schema_version DESC LIMIT 1",
                     executor.inlined_metadata_table_identifier("ducklake_inlined_data_tables"),
                     table_id.0,
                     schema_version
                 ))
-                .await
+                .await?;
+            Ok((schema_version, existing))
         },
         |table_id, table_name, schema_version| async move {
             executor

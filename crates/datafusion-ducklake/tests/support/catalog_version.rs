@@ -391,3 +391,195 @@ async fn duckdb_file_v1_0_catalog_migrates_only_on_request() {
 async fn duckdb_file_migration_stops_on_a_colliding_inlined_column() {
     migration_stops_on_a_colliding_inlined_column(Backend::DuckDb).await;
 }
+
+/// Inlined rows stay readable across later schema changes, and one table
+/// keeps one inlined data table until its own columns change.
+async fn inlined_rows_survive_later_schema_changes(backend: Backend, version: &str) {
+    let lake = Lake::new(backend);
+    let ctx = SessionContext::new();
+    lake.attach(&ctx, &format!("DUCKLAKE_VERSION '{version}'"))
+        .await;
+    run(&ctx, "CREATE TABLE lake.main.t (id INT, name VARCHAR)").await;
+    run(&ctx, "INSERT INTO lake.main.t VALUES (1, 'a')").await;
+    run(&ctx, "CREATE TABLE lake.main.other (x INT)").await;
+    assert_eq!(run(&ctx, "SELECT id, name FROM lake.main.t").await, ["1|a"]);
+
+    run(&ctx, "INSERT INTO lake.main.t VALUES (2, 'b')").await;
+    run(&ctx, "CREATE TABLE lake.main.another (x INT)").await;
+    run(&ctx, "INSERT INTO lake.main.other VALUES (9)").await;
+    assert_eq!(
+        run(&ctx, "SELECT id, name FROM lake.main.t ORDER BY id").await,
+        ["1|a", "2|b"]
+    );
+
+    run(&ctx, "ALTER TABLE lake.main.t ADD COLUMN extra INT").await;
+    run(&ctx, "INSERT INTO lake.main.t VALUES (3, 'c', 30)").await;
+    run(&ctx, "CREATE TABLE lake.main.last (x INT)").await;
+    run(&ctx, "DELETE FROM lake.main.t WHERE id = 1").await;
+    assert_eq!(
+        run(&ctx, "SELECT id, name, extra FROM lake.main.t ORDER BY id").await,
+        ["2|b|", "3|c|30"]
+    );
+    assert_eq!(run(&ctx, "SELECT x FROM lake.main.other").await, ["9"]);
+
+    // A new session resolves the same tables from the catalog alone.
+    let ctx = SessionContext::new();
+    lake.attach(&ctx, "").await;
+    assert_eq!(
+        run(&ctx, "SELECT id, name, extra FROM lake.main.t ORDER BY id").await,
+        ["2|b|", "3|c|30"]
+    );
+}
+
+#[tokio::test]
+async fn sqlite_inlined_rows_survive_later_schema_changes() {
+    for version in ["1.0", "1.1"] {
+        inlined_rows_survive_later_schema_changes(Backend::Sqlite, version).await;
+    }
+}
+
+#[cfg(feature = "duckdb")]
+#[tokio::test]
+async fn duckdb_file_inlined_rows_survive_later_schema_changes() {
+    for version in ["1.0", "1.1"] {
+        inlined_rows_survive_later_schema_changes(Backend::DuckDb, version).await;
+    }
+}
+
+#[tokio::test]
+async fn sqlite_schema_versions_are_recorded_per_table_change() {
+    let lake = Lake::new(Backend::Sqlite);
+    let ctx = SessionContext::new();
+    lake.attach(&ctx, "").await;
+    run(&ctx, "CREATE TABLE lake.main.t (id INT)").await;
+    run(&ctx, "INSERT INTO lake.main.t VALUES (1)").await;
+    run(&ctx, "CREATE TABLE lake.main.other (x INT)").await;
+    run(&ctx, "INSERT INTO lake.main.t VALUES (2)").await;
+    run(&ctx, "ALTER TABLE lake.main.t ADD COLUMN extra INT").await;
+    run(&ctx, "INSERT INTO lake.main.t VALUES (3, 30)").await;
+
+    let conn = rusqlite::Connection::open(lake.catalog()).unwrap();
+    let rows = |sql: &str| -> Vec<String> {
+        let mut stmt = conn.prepare(sql).unwrap();
+        stmt.query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    // Snapshot 1 creates t, 3 creates other, 5 adds the column.
+    assert_eq!(
+        rows(
+            "SELECT table_id || ':' || begin_snapshot || ':' || schema_version \
+             FROM ducklake_schema_versions ORDER BY begin_snapshot, table_id"
+        ),
+        ["1:1:1", "2:3:2", "1:5:3"]
+    );
+    // Unrelated DDL does not start a new inlined table; the column change does.
+    assert_eq!(
+        rows(
+            "SELECT table_name FROM ducklake_inlined_data_tables \
+             WHERE table_id = 1 ORDER BY schema_version"
+        ),
+        ["ducklake_inlined_data_1_1", "ducklake_inlined_data_1_3"]
+    );
+}
+
+/// Catalogs written before schema versions were recorded have none, and
+/// register inlined tables under the catalog-wide schema version.
+#[tokio::test]
+async fn sqlite_reads_inlined_rows_without_recorded_schema_versions() {
+    let lake = Lake::new(Backend::Sqlite);
+    let ctx = SessionContext::new();
+    lake.attach(&ctx, "").await;
+    run(&ctx, "CREATE TABLE lake.main.t (id INT)").await;
+    run(&ctx, "INSERT INTO lake.main.t VALUES (1)").await;
+    run(&ctx, "CREATE TABLE lake.main.other (x INT)").await;
+    rusqlite::Connection::open(lake.catalog())
+        .unwrap()
+        .execute("DELETE FROM ducklake_schema_versions", [])
+        .unwrap();
+
+    let ctx = SessionContext::new();
+    lake.attach(&ctx, "").await;
+    assert_eq!(run(&ctx, "SELECT id FROM lake.main.t").await, ["1"]);
+    run(&ctx, "INSERT INTO lake.main.t VALUES (2)").await;
+    run(&ctx, "CREATE TABLE lake.main.third (x INT)").await;
+    run(&ctx, "ALTER TABLE lake.main.t ADD COLUMN extra INT").await;
+    run(&ctx, "INSERT INTO lake.main.t VALUES (3, 30)").await;
+    assert_eq!(
+        run(&ctx, "SELECT id, extra FROM lake.main.t ORDER BY id").await,
+        ["1|", "2|", "3|30"]
+    );
+}
+
+/// DuckLake 1.1 catalogs record row group counts and exact-bound flags; a
+/// 1.0 catalog has no such columns and keeps working.
+#[tokio::test]
+async fn sqlite_v1_1_file_metadata_columns_are_written() {
+    for version in ["1.0", "1.1"] {
+        let lake = Lake::new(Backend::Sqlite);
+        let ctx = SessionContext::new();
+        // Row limit 0 keeps the rows out of the catalog, in Parquet files.
+        let attach = lake
+            .attach_sql(&format!("DUCKLAKE_VERSION '{version}'"))
+            .replace("DATA_INLINING_ROW_LIMIT 10", "DATA_INLINING_ROW_LIMIT 0");
+        run(&ctx, &attach).await;
+        run(&ctx, "CREATE TABLE lake.main.t (id INT, name VARCHAR)").await;
+        run(&ctx, "INSERT INTO lake.main.t VALUES (1, 'a'), (2, 'b')").await;
+        run(&ctx, "INSERT INTO lake.main.t VALUES (3, 'c')").await;
+        run(&ctx, "DELETE FROM lake.main.t WHERE id = 2").await;
+        assert_eq!(
+            run(&ctx, "SELECT id, name FROM lake.main.t ORDER BY id").await,
+            ["1|a", "3|c"]
+        );
+
+        let conn = rusqlite::Connection::open(lake.catalog()).unwrap();
+        let rows = |sql: &str| -> Vec<String> {
+            let mut stmt = conn.prepare(sql).unwrap();
+            stmt.query_map([], |row| row.get::<_, String>(0))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        if version == "1.0" {
+            assert_eq!(
+                rows(
+                    "SELECT name FROM pragma_table_info('ducklake_data_file') \
+                      WHERE name = 'row_group_count'"
+                ),
+                Vec::<String>::new()
+            );
+            continue;
+        }
+        assert_eq!(
+            rows(
+                "SELECT CAST(row_group_count AS TEXT) FROM ducklake_data_file ORDER BY data_file_id"
+            ),
+            ["1", "1"]
+        );
+        assert_eq!(
+            rows(
+                "SELECT DISTINCT COALESCE(CAST(min_is_exact AS TEXT), 'null') || ':' || \
+                        COALESCE(CAST(max_is_exact AS TEXT), 'null') \
+                 FROM ducklake_file_column_stats"
+            ),
+            ["1:1"]
+        );
+        assert_eq!(
+            rows(
+                "SELECT column_id || ':' || min_value || ':' || max_value || ':' || \
+                        min_is_exact || ':' || max_is_exact \
+                 FROM ducklake_table_column_stats ORDER BY column_id"
+            ),
+            ["1:1:3:1:1", "2:a:c:1:1"]
+        );
+        assert_eq!(
+            rows(
+                "SELECT format || ':' || COALESCE(CAST(row_group_count AS TEXT), 'null') \
+                 FROM ducklake_delete_file"
+            )
+            .len(),
+            1
+        );
+    }
+}

@@ -1052,6 +1052,7 @@ fn inlined_column_stats_append_file(
         encryption_key: None,
         mapping_id: None,
         partial_max: None,
+        row_group_count: None,
     })
 }
 

@@ -229,6 +229,11 @@ pub struct FileColumnStats {
     pub max_value: Option<String>,
     pub contains_nan: Option<bool>,
     pub extra_stats: Option<String>,
+    /// Whether `min_value` is an actual value of the column and not a
+    /// shortened lower bound. `None` is unknown; DuckLake 1.1 catalogs only.
+    pub min_is_exact: Option<bool>,
+    /// Like `min_is_exact`, for `max_value`.
+    pub max_is_exact: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -264,6 +269,31 @@ pub struct TableColumnStats {
     pub min_value: Option<String>,
     pub max_value: Option<String>,
     pub extra_stats: Option<String>,
+    /// Exactness of a bound this commit sets. When written, a bound that
+    /// keeps its value keeps its stored exactness. DuckLake 1.1 catalogs only.
+    pub min_is_exact: Option<bool>,
+    pub max_is_exact: Option<bool>,
+}
+
+/// Whether every appended bound is known to be exact; `None` when the
+/// appended files do not record exactness.
+fn appended_bounds_exact(appended: &[&FileColumnStats], is_min: bool) -> Option<bool> {
+    let mut known = false;
+    let mut exact = true;
+    for stats in appended {
+        let (bound, is_exact) = if is_min {
+            (&stats.min_value, stats.min_is_exact)
+        } else {
+            (&stats.max_value, stats.max_is_exact)
+        };
+        if bound.is_none() {
+            continue;
+        }
+        // One bound of unknown exactness makes the merged bound unknown.
+        exact &= is_exact?;
+        known = true;
+    }
+    known.then_some(exact)
 }
 
 pub fn merge_table_column_stats_for_append(
@@ -316,6 +346,8 @@ pub fn merge_table_column_stats_for_append(
             appended_variant,
             appended_file_count,
         ),
+        min_is_exact: appended_bounds_exact(appended, true),
+        max_is_exact: appended_bounds_exact(appended, false),
     }
 }
 

@@ -1350,6 +1350,8 @@ fn added_column_table_stats(
             min_value: None,
             max_value: None,
             extra_stats: None,
+            min_is_exact: None,
+            max_is_exact: None,
         }]);
     }
     let ducklake_type = DuckLakeType::parse(column_type).map_err(|err| {
@@ -1366,6 +1368,8 @@ fn added_column_table_stats(
         min_value: Some(bound.clone()),
         max_value: Some(bound),
         extra_stats: None,
+        min_is_exact: None,
+        max_is_exact: None,
     }])
 }
 
@@ -2536,7 +2540,12 @@ where
                 &inline_batches,
                 inlined_write_sort.as_ref(),
             )?;
-            let column_stats = append_column_stats(plan.table.table_id, &plan.schema, &batches)?;
+            let column_stats = append_column_stats(
+                plan.table.table_id,
+                &plan.schema,
+                &batches,
+                records_v1_1_metadata(&metadata),
+            )?;
             return Ok(StagedAppend::Inlined(StagedInlinedAppend {
                 table_id: plan.table.table_id,
                 schema_version: snapshot.schema_version,
@@ -2855,6 +2864,7 @@ fn write_batch_to_pending_file_with_row_ids(
                 sort: write_sort.cloned(),
                 ..PendingAppendMetadata::default()
             },
+            metadata,
         )?);
         file_by_partition_key.insert(partition_key.clone(), file_idx);
         file_idx
@@ -3232,6 +3242,14 @@ fn first_variant_field_path(fields: &[SchemaField], parent: Option<&str>) -> Opt
     None
 }
 
+/// Whether the catalog format has the columns DuckLake 1.1 added for data
+/// files and column statistics.
+fn records_v1_1_metadata(metadata: &CatalogMetadata) -> bool {
+    metadata
+        .format_version()
+        .is_ok_and(|version| version.supports_v1_1_metadata())
+}
+
 struct PendingAppendFile {
     data_file_id: DataFileId,
     relative_path: String,
@@ -3247,6 +3265,8 @@ struct PendingAppendFile {
     row_count: u64,
     estimated_size_floor_bytes: usize,
     column_stats: AppendStatsCollector,
+    /// The catalog records row group counts and exact-bound flags.
+    records_v1_1_metadata: bool,
     partition_values: Option<AppendPartitionCollector>,
     sort: Option<DuckLakeWriteSort>,
     buffered_batches: Vec<RecordBatch>,
@@ -3297,6 +3317,7 @@ struct StagedAppendFile {
     encryption_key: Option<String>,
     mapping_id: Option<ducklake_catalog::MappingId>,
     partial_max: Option<SnapshotId>,
+    row_group_count: Option<i64>,
 }
 
 impl StagedAppendFile {
@@ -3336,6 +3357,7 @@ impl StagedAppendFile {
             encryption_key: self.encryption_key.clone(),
             mapping_id: self.mapping_id,
             partial_max: self.partial_max,
+            row_group_count: self.row_group_count,
         }
     }
 }
@@ -3465,7 +3487,12 @@ pub(crate) fn stage_create_table_data(
             .ok()
             .is_some_and(|rows| rows <= data_inlining_row_limit)
     {
-        let column_stats = append_column_stats(table_id, &table_schema, &write_batches)?;
+        let column_stats = append_column_stats(
+            table_id,
+            &table_schema,
+            &write_batches,
+            records_v1_1_metadata(metadata),
+        )?;
         return Ok(StagedCreateTableData::Inlined {
             batches: write_batches,
             column_stats,
@@ -3552,6 +3579,7 @@ impl PendingAppendFile {
         table_schema: &TableSchema,
         partition_values: Option<AppendPartitionCollector>,
         metadata: PendingAppendMetadata,
+        catalog: &CatalogMetadata,
     ) -> Result<Self> {
         let writer_schema = schema_with_internal_columns(
             arrow_schema,
@@ -3578,6 +3606,7 @@ impl PendingAppendFile {
             row_count: 0,
             estimated_size_floor_bytes: 0,
             column_stats: AppendStatsCollector::new(table_id, data_file_id, table_schema),
+            records_v1_1_metadata: records_v1_1_metadata(catalog),
             partition_values,
             sort: metadata.sort,
             buffered_batches: Vec::new(),
@@ -3739,6 +3768,15 @@ impl PendingAppendFile {
                 .map_err(|err| DataFusionError::External(Box::new(err)))?;
             self.buffered_batches.clear();
         }
+        // Flushing closes the last row group, so the count is final.
+        self.writer
+            .flush()
+            .map_err(|err| DataFusionError::External(Box::new(err)))?;
+        let row_group_count = self
+            .records_v1_1_metadata
+            .then(|| i64::try_from(self.writer.flushed_row_groups().len()))
+            .transpose()
+            .map_err(|_| DataFusionError::Execution("append row group count overflow".into()))?;
         let mut output = self
             .writer
             .into_inner()
@@ -3777,8 +3815,11 @@ impl PendingAppendFile {
             footer_size: None,
             row_id_start: self.row_id_start,
             explicit_row_ids: self.write_row_id_column,
-            column_stats: self.column_stats.into_file_stats(),
+            column_stats: self
+                .column_stats
+                .into_file_stats(self.records_v1_1_metadata),
             variant_stats: Vec::new(),
+            row_group_count,
             partition_id,
             partition_values,
             encryption_key: None,
@@ -4761,6 +4802,11 @@ where
         let file_size_bytes = i64::try_from(delete_bytes.len())
             .map_err(|_| DataFusionError::Execution("delete file size overflow".into()))?;
         let footer_size = delete_footer_size_bytes(&delete_bytes, &delete_format)?;
+        let row_group_count = delete_row_group_count(
+            &delete_bytes,
+            &delete_format,
+            records_v1_1_metadata(&metadata),
+        )?;
 
         if let Err(err) =
             write_parquet_bytes_from_session(state, &resolved_write_path, delete_bytes).await
@@ -4799,6 +4845,7 @@ where
                     .unwrap_or(delete_snapshot)
             }),
             overwritten_delete_file_id,
+            row_group_count,
         });
     }
 
@@ -5147,8 +5194,12 @@ where
             row_ids: updated.row_ids.clone(),
             rows_deleted: updated.rows_updated,
         });
-        let column_stats =
-            append_column_stats(plan.table.table_id, &plan.schema, &updated.batches)?;
+        let column_stats = append_column_stats(
+            plan.table.table_id,
+            &plan.schema,
+            &updated.batches,
+            records_v1_1_metadata(&metadata),
+        )?;
         inlined_data_appends.push(InlinedDataAppend {
             schema_version: snapshot.schema_version,
             schema: plan.schema.clone(),
@@ -5247,6 +5298,11 @@ where
         let file_size_bytes = i64::try_from(delete_bytes.len())
             .map_err(|_| DataFusionError::Execution("update delete file size overflow".into()))?;
         let footer_size = delete_footer_size_bytes(&delete_bytes, &delete_format)?;
+        let row_group_count = delete_row_group_count(
+            &delete_bytes,
+            &delete_format,
+            records_v1_1_metadata(&metadata),
+        )?;
         if let Err(err) =
             write_parquet_bytes_from_session(state, &resolved_write_path, delete_bytes).await
         {
@@ -5284,6 +5340,7 @@ where
                     .unwrap_or(delete_snapshot)
             }),
             overwritten_delete_file_id,
+            row_group_count,
         });
     }
 
@@ -5891,6 +5948,24 @@ fn positional_delete_bytes(
             "DuckLake delete file format {format} is not supported"
         ))),
     }
+}
+
+/// The row group count a DuckLake 1.1 catalog records for a Parquet delete
+/// file. Puffin files have no row groups.
+fn delete_row_group_count(
+    bytes: &[u8],
+    format: &DeleteFormat,
+    records_v1_1_metadata: bool,
+) -> Result<Option<i64>> {
+    if !records_v1_1_metadata || !matches!(format, DeleteFormat::Parquet) {
+        return Ok(None);
+    }
+    let metadata = parquet::file::metadata::ParquetMetaDataReader::new()
+        .parse_and_finish(&Bytes::copy_from_slice(bytes))
+        .map_err(|err| DataFusionError::External(Box::new(err)))?;
+    i64::try_from(metadata.num_row_groups())
+        .map(Some)
+        .map_err(|_| DataFusionError::Execution("delete file row group count overflow".into()))
 }
 
 fn delete_footer_size_bytes(bytes: &[u8], format: &DeleteFormat) -> Result<Option<i64>> {
@@ -6566,6 +6641,7 @@ where
                     write_row_id_column: true,
                     sort: write_sort.clone(),
                 },
+                &metadata,
             )?;
 
             let mut offset = 0_usize;
@@ -6719,6 +6795,11 @@ where
         let file_size_bytes = i64::try_from(delete_bytes.len())
             .map_err(|_| DataFusionError::Execution("delete file size overflow".into()))?;
         let footer_size = delete_footer_size_bytes(&delete_bytes, &delete_format)?;
+        let row_group_count = delete_row_group_count(
+            &delete_bytes,
+            &delete_format,
+            records_v1_1_metadata(&metadata),
+        )?;
         if let Err(err) =
             write_parquet_bytes_from_session(state, &resolved_write_path, delete_bytes).await
         {
@@ -6745,6 +6826,7 @@ where
             footer_size,
             partial_max: Some(max_snapshot),
             overwritten_delete_file_id: file.delete.as_ref().map(|delete| delete.delete_file_id),
+            row_group_count,
         });
         flushed_inlined_file_deletions
             .push(FlushedInlinedFileDeletionCommit { rows: inlined_rows });
@@ -7017,6 +7099,7 @@ where
                 sort: write_sort,
                 ..append_metadata
             },
+            &metadata,
         )?;
 
         for file in files {
@@ -7337,6 +7420,7 @@ where
                 write_row_id_column: true,
                 sort: None,
             },
+            &metadata,
         )?;
         for file in files {
             let file_partition_values = scan_partition_values_by_file
@@ -9658,10 +9742,13 @@ impl AppendStatsCollector {
         Ok(())
     }
 
-    fn into_file_stats(self) -> Vec<FileColumnStats> {
+    /// `record_exactness` marks the bounds as exact, which they are: they
+    /// are values of the column, never shortened. Only DuckLake 1.1 catalogs
+    /// can store the flag.
+    fn into_file_stats(self, record_exactness: bool) -> Vec<FileColumnStats> {
         self.columns
             .into_iter()
-            .map(AppendColumnStats::into_file_stats)
+            .map(|column| column.into_file_stats(record_exactness))
             .collect()
     }
 }
@@ -9670,12 +9757,13 @@ fn append_column_stats(
     table_id: TableId,
     schema: &TableSchema,
     batches: &[RecordBatch],
+    record_exactness: bool,
 ) -> Result<Vec<FileColumnStats>> {
     let mut collector = AppendStatsCollector::new(table_id, DataFileId(0), schema);
     for batch in batches {
         collector.record_batch(batch)?;
     }
-    Ok(collector.into_file_stats())
+    Ok(collector.into_file_stats(record_exactness))
 }
 
 #[derive(Debug)]
@@ -10392,7 +10480,7 @@ impl AppendColumnStats {
         }
     }
 
-    fn into_file_stats(self) -> FileColumnStats {
+    fn into_file_stats(self, record_exactness: bool) -> FileColumnStats {
         let (min_value, max_value, extra_stats) =
             if matches!(self.ducklake_type, DuckLakeType::Geometry) {
                 (
@@ -10421,12 +10509,14 @@ impl AppendColumnStats {
             column_size_bytes: None,
             value_count: Some(self.value_count),
             null_count: Some(self.null_count),
-            min_value,
-            max_value,
             // DuckDB records contains_nan only for floating-point columns;
             // non-float columns store NULL here.
             contains_nan: self.ducklake_type.is_float().then_some(self.contains_nan),
             extra_stats,
+            min_is_exact: (record_exactness && min_value.is_some()).then_some(true),
+            max_is_exact: (record_exactness && max_value.is_some()).then_some(true),
+            min_value,
+            max_value,
         }
     }
 }

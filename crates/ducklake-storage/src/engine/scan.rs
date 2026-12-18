@@ -703,45 +703,52 @@ async fn resolved_inlined_tables<B: CatalogBackend + ?Sized>(
     snapshots: &[Snapshot],
     current_schema: &ducklake_catalog::TableSchema,
 ) -> Result<Vec<ResolvedInlinedDataTable>> {
-    let mut version_snapshots = match backend.schema_versions(table).await {
-        Ok(versions) => versions
-            .into_iter()
-            .filter(|version| version.begin_snapshot.0 <= snapshot.snapshot_id.0)
-            .map(|version| (version.schema_version, version.begin_snapshot))
-            .collect::<Vec<_>>(),
-        Err(err) if missing_optional_schema_versions_table(&err) => snapshots
-            .iter()
-            .filter(|candidate| candidate.snapshot_id.0 <= snapshot.snapshot_id.0)
-            .map(|candidate| (candidate.schema_version, candidate.snapshot_id))
-            .collect::<Vec<_>>(),
+    let inlined_tables = backend.inlined_tables_for_table(table).await?;
+    if inlined_tables.is_empty() {
+        return Ok(Vec::new());
+    }
+    let recorded_versions = match backend.schema_versions(table).await {
+        Ok(versions) => versions,
+        Err(err) if missing_optional_schema_versions_table(&err) => Vec::new(),
         Err(err) => return Err(err),
     };
-    if !version_snapshots
-        .iter()
-        .any(|(schema_version, _)| *schema_version == snapshot.schema_version)
-    {
-        version_snapshots.push((snapshot.schema_version, snapshot.snapshot_id));
-    }
-    version_snapshots
-        .sort_by_key(|(schema_version, begin_snapshot)| (*schema_version, begin_snapshot.0));
-    version_snapshots.dedup_by_key(|(schema_version, _)| *schema_version);
 
     let mut resolved = Vec::new();
-    for (schema_version, begin_snapshot) in version_snapshots {
-        let tables = backend.inlined_tables(table, schema_version).await?;
-        if tables.is_empty() {
+    for inlined in inlined_tables {
+        // The snapshot whose columns the inlined table was created with: the
+        // table's recorded schema change, else the first snapshot at that
+        // catalog schema version (tables registered without a recorded change).
+        let begin_snapshot = recorded_versions
+            .iter()
+            .filter(|version| version.schema_version == inlined.schema_version)
+            .map(|version| version.begin_snapshot)
+            .min()
+            .or_else(|| {
+                snapshots
+                    .iter()
+                    .filter(|candidate| candidate.schema_version >= inlined.schema_version)
+                    .map(|candidate| candidate.snapshot_id)
+                    .min()
+            });
+        let Some(begin_snapshot) = begin_snapshot else {
+            continue;
+        };
+        if begin_snapshot.0 > snapshot.snapshot_id.0 {
             continue;
         }
-        let source_schema = if schema_version == snapshot.schema_version {
+        let source_schema = if inlined.schema_version == snapshot.schema_version {
             current_schema.clone()
         } else {
             let columns = backend.columns_at(table, begin_snapshot).await?;
+            if columns.is_empty() {
+                continue;
+            }
             try_build_schema(&columns, begin_snapshot)?
         };
-        resolved.extend(tables.into_iter().map(|table| ResolvedInlinedDataTable {
-            table,
-            schema: source_schema.clone(),
-        }));
+        resolved.push(ResolvedInlinedDataTable {
+            table: inlined,
+            schema: source_schema,
+        });
     }
 
     Ok(resolved)
