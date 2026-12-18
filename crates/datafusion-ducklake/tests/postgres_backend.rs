@@ -73,6 +73,27 @@ fn oracle_required() -> bool {
 /// letting a run pass without validating anything (e.g. an unreachable Postgres
 /// or a failed extension load); otherwise it prints a prominent banner so a
 /// skipped run is never mistaken for a pass.
+/// DuckLake format version DuckDB uses for catalogs it creates as oracle fixtures.
+///
+/// DuckDB 2.0 creates DuckLake 1.1 catalogs by default. Set
+/// `DUCKLAKE_ORACLE_FORMAT_VERSION` (for example `1.1`) to run the oracles
+/// against another catalog format version.
+fn duckdb_oracle_format_version() -> String {
+    std::env::var("DUCKLAKE_ORACLE_FORMAT_VERSION").unwrap_or_else(|_| "1.0".to_string())
+}
+
+/// Base DuckDB CLI command for oracle SQL: CSV output without headers, no init
+/// file, and the configured default DuckLake format version for new catalogs.
+fn duckdb_oracle_command() -> Command {
+    let mut command = Command::new("duckdb");
+    command.args(["-no-init", "-batch", "-csv", "-noheader", "-cmd"]);
+    command.arg(format!(
+        "SET ducklake_default_version = '{}'",
+        duckdb_oracle_format_version()
+    ));
+    command
+}
+
 fn skip_or_require_oracle<T>(reason: &str) -> Option<T> {
     if oracle_required() {
         panic!(
@@ -3406,10 +3427,7 @@ impl DuckDbPostgresFixture {
     }
 
     fn run_duckdb(&self, sql: &str) -> Option<String> {
-        let output = match Command::new("duckdb")
-            .args(["-no-init", "-batch", "-csv", "-noheader", "-c", sql])
-            .output()
-        {
+        let output = match duckdb_oracle_command().args(["-c", sql]).output() {
             Ok(output) => output,
             Err(err) => {
                 return skip_or_require_oracle(&format!("duckdb CLI could not be launched: {err}"));

@@ -619,15 +619,11 @@ fn ducklake_set_commit_message_args(
     feature = "quack"
 ))]
 fn ducklake_guard_remaining_user_function_sql(sql: &str) -> Result<()> {
-    for (function_name, reason) in [(
-        "ducklake_commit",
-        "DuckLake server-side commit helper is not implemented",
-    )] {
-        if ducklake_maintenance_function_args(sql, function_name)?.is_some() {
-            return Err(DataFusionError::NotImplemented(format!(
-                "{reason} for {function_name}"
-            )));
-        }
+    let function_name = "ducklake_commit";
+    if ducklake_maintenance_function_args(sql, function_name)?.is_some() {
+        return Err(DataFusionError::NotImplemented(format!(
+            "DuckLake server-side commit helper is not implemented for {function_name}"
+        )));
     }
     Ok(())
 }

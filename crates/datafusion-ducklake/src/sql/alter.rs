@@ -2245,6 +2245,7 @@ fn ducklake_column_type_tree_from_sql_type(data_type: &SQLDataType) -> Result<Co
                 }
                 ArrayElemTypeDef::AngleBracket(inner)
                 | ArrayElemTypeDef::SquareBracket(inner, _)
+                | ArrayElemTypeDef::Qualified(inner, _)
                 | ArrayElemTypeDef::Parenthesis(inner) => inner.as_ref(),
             };
             let mut child = ducklake_column_type_tree_from_sql_type(element_type)?;
@@ -2256,7 +2257,7 @@ fn ducklake_column_type_tree_from_sql_type(data_type: &SQLDataType) -> Result<Co
                 children: vec![child],
             })
         }
-        SQLDataType::Map(key, value) => {
+        SQLDataType::Map(key, value, _) => {
             let mut key = ducklake_column_type_tree_from_sql_type(key)?;
             key.column_name = "key".to_string();
             let mut value = ducklake_column_type_tree_from_sql_type(value)?;

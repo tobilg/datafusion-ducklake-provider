@@ -110,7 +110,8 @@ not every CI check. It is also available through the compatibility wrapper
 `scripts/run-upstream-oracle-tests.sh`. It runs sharded DuckDB-reference oracle
 suites for the local backends, the Postgres/MinIO live suite, the Quack live
 suite, and then checks that at least 90% of applicable upstream DuckLake tests
-have executable oracle coverage.
+in the coverage baseline have executable oracle coverage. Upstream tests added
+after that baseline are reported separately.
 Strict direct sqllogictest replay is still reported separately as SQL-shim
 coverage; it is not the DuckLake spec-compatibility percentage.
 

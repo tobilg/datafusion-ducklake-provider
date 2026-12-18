@@ -1668,7 +1668,7 @@ where
     async fn scan(
         &self,
         state: &dyn Session,
-        projection: Option<&Vec<usize>>,
+        projection: Option<&[usize]>,
         filters: &[Expr],
         limit: Option<usize>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
@@ -1822,7 +1822,7 @@ where
                 Arc::clone(&base_schema),
                 Arc::clone(&full_schema),
                 plan.snapshot,
-                projection.cloned(),
+                projection.map(<[usize]>::to_vec),
                 limit,
             )?));
         }
@@ -1856,7 +1856,7 @@ where
                     continue;
                 }
                 let partitions = vec![remapped];
-                let projection = projection.cloned();
+                let projection = projection.map(<[usize]>::to_vec);
                 branches.push(MemorySourceConfig::try_new_exec(
                     &partitions,
                     Arc::clone(&full_schema),
@@ -1883,7 +1883,7 @@ where
                 continue;
             }
             let partitions = vec![remapped];
-            let projection = projection.cloned();
+            let projection = projection.map(<[usize]>::to_vec);
             branches.push(MemorySourceConfig::try_new_exec(
                 &partitions,
                 Arc::clone(&full_schema),
@@ -1942,7 +1942,7 @@ fn build_clean_parquet_exec(
     object_store_url: ObjectStoreUrl,
     clean_files: Vec<CleanScanFile>,
     schema: &SchemaRef,
-    projection: Option<&Vec<usize>>,
+    projection: Option<&[usize]>,
     limit: Option<usize>,
     target_partitions: usize,
 ) -> Result<Arc<dyn ExecutionPlan>> {
@@ -1967,7 +1967,7 @@ fn build_clean_parquet_exec(
         .with_statistics(statistics);
 
     if let Some(projection) = projection {
-        builder = builder.with_projection_indices(Some(projection.clone()))?;
+        builder = builder.with_projection_indices(Some(projection.to_vec()))?;
     }
 
     builder = builder.with_limit(limit);
@@ -12362,9 +12362,7 @@ fn materialized_source_array(
                 Some(array) => array,
                 None => read_physical_array(batch, physical, *field_id, data_type)?,
             };
-            cast(&array, data_type)
-                .map(Some)
-                .map_err(DataFusionError::from)
+            cast_file_read_array(&array, data_type).map(Some)
         }
         FieldSource::Default { value } => {
             if let Some(partition_value) = partition_values.get(&source.field_id) {
@@ -12382,7 +12380,53 @@ fn reconcile_read_array_type(array: ArrayRef, data_type: &DataType) -> Result<Ar
     if array.data_type() == data_type || is_nested_data_type(data_type) {
         Ok(array)
     } else {
-        cast(&array, data_type).map_err(DataFusionError::from)
+        cast_file_read_array(&array, data_type)
+    }
+}
+
+/// Casts a file column to its table type. Narrowing temporal casts round half
+/// away from zero, as DuckDB does, instead of truncating like Arrow's `cast`.
+fn cast_file_read_array(array: &ArrayRef, data_type: &DataType) -> Result<ArrayRef> {
+    let Some(divisor) = narrowing_temporal_divisor(array.data_type(), data_type) else {
+        return cast(array, data_type).map_err(DataFusionError::from);
+    };
+    let raw = cast(array, &DataType::Int64)?;
+    let raw = raw.as_any().downcast_ref::<Int64Array>().ok_or_else(|| {
+        DataFusionError::Internal(format!(
+            "temporal file column {} did not reinterpret as Int64",
+            array.data_type()
+        ))
+    })?;
+    let rounded: Int64Array = raw.unary(|value| round_div_half_away_from_zero(value, divisor));
+    cast(&rounded, data_type).map_err(DataFusionError::from)
+}
+
+fn narrowing_temporal_divisor(from: &DataType, to: &DataType) -> Option<i64> {
+    let (from_unit, to_unit) = match (from, to) {
+        (DataType::Timestamp(from, _), DataType::Timestamp(to, _))
+        | (DataType::Time64(from), DataType::Time64(to)) => (from, to),
+        _ => return None,
+    };
+    let from_per_second = time_unit_units_per_second(from_unit);
+    let to_per_second = time_unit_units_per_second(to_unit);
+    (from_per_second > to_per_second).then(|| from_per_second / to_per_second)
+}
+
+fn time_unit_units_per_second(unit: &TimeUnit) -> i64 {
+    match unit {
+        TimeUnit::Second => 1,
+        TimeUnit::Millisecond => 1_000,
+        TimeUnit::Microsecond => 1_000_000,
+        TimeUnit::Nanosecond => 1_000_000_000,
+    }
+}
+
+fn round_div_half_away_from_zero(value: i64, divisor: i64) -> i64 {
+    let quotient = value / divisor;
+    if (value % divisor).unsigned_abs() * 2 >= divisor.unsigned_abs() {
+        quotient + value.signum()
+    } else {
+        quotient
     }
 }
 
@@ -12576,7 +12620,7 @@ fn ducklake_type_to_arrow(field: &SchemaField) -> Result<DataType> {
 
 pub(crate) fn projected_schema(
     schema: &SchemaRef,
-    projection: Option<&Vec<usize>>,
+    projection: Option<&[usize]>,
 ) -> Result<SchemaRef> {
     match projection {
         Some(indices) => Ok(Arc::new(schema.project(indices)?)),

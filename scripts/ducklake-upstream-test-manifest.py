@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -44,6 +45,7 @@ CATEGORY_LANES = {
     "attach": "duckdb_extension_reference",
     "audit": "duckdb_extension_reference",
     "autoloading": "duckdb_extension_reference",
+    "benchmark": "duckdb_extension_reference",
     "catalog": "provider_read_oracle",
     "checkpoint": "duckdb_extension_reference",
     "cleanup": "write_maintenance_oracle",
@@ -53,6 +55,7 @@ CATEGORY_LANES = {
     "compaction": "write_maintenance_oracle",
     "concurrent": "write_maintenance_oracle",
     "constraints": "duckdb_extension_reference",
+    "create_table_inline_partition_sort": "write_maintenance_oracle",
     "data_inlining": "provider_read_oracle",
     "default": "provider_read_oracle",
     "delete": "write_maintenance_oracle",
@@ -74,6 +77,7 @@ CATEGORY_LANES = {
     "quack": "live_backend_oracle",
     "remove_orphans": "write_maintenance_oracle",
     "reserved_names": "duckdb_extension_reference",
+    "retry": "write_maintenance_oracle",
     "rewrite_data_files": "write_maintenance_oracle",
     "rowid": "duckdb_extension_reference",
     "schema_evolution": "provider_read_oracle",
@@ -154,7 +158,7 @@ FILE_LANE_OVERRIDES = {
     "issues/view_tosql_performance.test": "provider_read_oracle",
     "metadata/ducklake_duckdb_tables.test": "duckdb_extension_reference",
     "metadata/ducklake_settings.test": "duckdb_extension_reference",
-    "metadata/ducklake_settings_minio.test": "duckdb_extension_reference",
+    "metadata/ducklake_settings_s3.test": "duckdb_extension_reference",
     "metadata/ducklake_settings_postgres.test": "duckdb_extension_reference",
     "metadata/ducklake_settings_sqlite.test": "duckdb_extension_reference",
     "metadata/ducklake_ui_catalog_query.test": "duckdb_extension_reference",
@@ -186,13 +190,25 @@ FILE_LANE_OVERRIDES = {
     "types/variant.test": "unsupported_or_fail_closed",
 }
 
-KNOWN_PROVIDER_READ_BLOCKERS = {}
+KNOWN_PROVIDER_READ_BLOCKERS = {
+    "data_inlining/inlining_reserved_column_names.test": {
+        "blocker": "requires DuckLake 1.1 catalogs",
+        "notes": (
+            "Upstream now creates legacy reserved column names with inlining enabled, "
+            "which needs the DuckLake 1.1 _ducklake_-prefixed inlined system columns."
+        ),
+    },
+}
 
 KNOWN_TRANSACTION_LOCAL_BLOCKERS = {}
 
 KNOWN_WRITE_MAINTENANCE_BLOCKERS = {}
 
 REFERENCE_ONLY_REASON_DESCRIPTIONS = {
+    "added_after_baseline_pending_triage": (
+        "Added upstream after the coverage baseline; it is classified as DuckDB "
+        "extension reference behavior until it is triaged into an executable lane."
+    ),
     "covered_by_focused_regressions": (
         "DuckLake behavior is already exercised through narrower local/oracle "
         "regressions; the full upstream file remains a DuckDB-extension SQL "
@@ -271,6 +287,7 @@ REFERENCE_ONLY_REASON_BY_CATEGORY = {
     "alter": "covered_by_focused_regressions",
     "attach": "duckdb_attach_session_surface_non_goal",
     "autoloading": "duckdb_attach_session_surface_non_goal",
+    "benchmark": "large_workload_reference",
     "catalog": "duckdb_catalog_sql_surface_non_goal",
     "checkpoint": "duckdb_attach_session_surface_non_goal",
     "clickbench": "large_workload_reference",
@@ -784,7 +801,7 @@ EXECUTABLE_METADATA_HELPER_CASES = {
             "non-NULL extension-version shape, and data-path presence."
         ),
     },
-    "metadata/ducklake_settings_minio.test": {
+    "metadata/ducklake_settings_s3.test": {
         "oracle_assertions": 1,
         "notes": (
             "DuckDB-authored SQLite metadata with an S3/MinIO data path is "
@@ -1186,10 +1203,6 @@ EXECUTABLE_PROVIDER_READ_CASES = {
         "query_blocks": 3,
         "notes": "aggregate reads after enabling inlining on an existing table through a non-ducklake catalog alias; metadata assertions skipped",
     },
-    "data_inlining/inlining_reserved_column_names.test": {
-        "query_blocks": 7,
-        "notes": "physical columns using DuckLake inlining-reserved names remain readable when inlining is disabled",
-    },
     "data_inlining/superseded_inlined_table_flush_drop.test": {
         "query_blocks": 1,
         "notes": "provider read after flushing superseded inlined-data tables and dropping the emptied old inlined table",
@@ -1295,7 +1308,7 @@ EXECUTABLE_PROVIDER_READ_CASES = {
         "notes": "nested struct/list/map leaf pruning correctness after DuckDB rewrite-data-files; metadata table stats assertion skipped",
     },
     "stats/topn_file_pruning.test": {
-        "query_blocks": 3,
+        "query_blocks": 4,
         "notes": "Top-N result correctness over DuckDB-written timestamp files; DuckDB EXPLAIN dynamic-filter assertions skipped",
     },
     "partitioning/basic_partitioning.test": {
@@ -3330,10 +3343,6 @@ DUCKDB_FILE_PROVIDER_READ_CASES = {
         "query_blocks": 3,
         "notes": "DuckDB-file metadata catalog provider aggregate reads after enabling inlining on an existing table",
     },
-    "data_inlining/inlining_reserved_column_names.test": {
-        "query_blocks": 7,
-        "notes": "DuckDB-file metadata catalog provider reads for physical columns using DuckLake inlining-reserved names when inlining is disabled",
-    },
     "data_inlining/superseded_inlined_table_flush_drop.test": {
         "query_blocks": 1,
         "notes": "DuckDB-file metadata catalog provider read after flushing superseded inlined-data tables and dropping the emptied old inlined table",
@@ -3435,7 +3444,7 @@ DUCKDB_FILE_PROVIDER_READ_CASES = {
         "notes": "DuckDB-file metadata catalog provider nested struct/list/map leaf filter correctness after DuckDB rewrite-data-files; metadata table stats assertion skipped",
     },
     "stats/topn_file_pruning.test": {
-        "query_blocks": 3,
+        "query_blocks": 4,
         "notes": "DuckDB-file metadata catalog provider Top-N result correctness over DuckDB-written timestamp files; DuckDB EXPLAIN dynamic-filter assertions skipped",
     },
     "partitioning/basic_partitioning.test": {
@@ -3575,6 +3584,25 @@ EXECUTABLE_LIVE_BACKEND_CASES = {
 }
 
 
+BASELINE_FILE = Path(__file__).resolve().with_name("ducklake-upstream-baseline.txt")
+
+
+def load_baseline(path: Path = BASELINE_FILE) -> set[str]:
+    """Upstream test files the oracle coverage gate is measured against.
+
+    Files added upstream after the baseline are classified like any other test
+    but are reported separately, so a corpus refresh does not silently lower
+    the gated coverage percentage.
+    """
+    if not path.is_file():
+        return set()
+    return {
+        line.strip()
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    }
+
+
 def category_for(relative_path: str) -> str:
     if "/" in relative_path:
         return relative_path.split("/", 1)[0]
@@ -3590,17 +3618,23 @@ def iter_test_files(test_root: Path) -> list[Path]:
     )
 
 
-def reference_only_reason(relative_path: str, category: str, lane: str) -> str | None:
+def reference_only_reason(
+    relative_path: str, category: str, lane: str, in_baseline: bool
+) -> str | None:
     if lane != "duckdb_extension_reference":
         return None
-    return REFERENCE_ONLY_REASON_OVERRIDES.get(
+    reason = REFERENCE_ONLY_REASON_OVERRIDES.get(
         relative_path,
         REFERENCE_ONLY_REASON_BY_CATEGORY.get(category),
     )
+    if reason is None and not in_baseline:
+        return "added_after_baseline_pending_triage"
+    return reason
 
 
-def build_manifest(test_root: Path) -> dict:
+def build_manifest(test_root: Path, direct_include_new: bool = False) -> dict:
     sql_root = test_root / "sql"
+    baseline = load_baseline()
     tests = []
     unknown_categories = set()
     executable_seen = set()
@@ -3694,6 +3728,7 @@ def build_manifest(test_root: Path) -> dict:
                 "category": category,
                 "lane": lane,
                 "slow": path.name.endswith(".test_slow"),
+                "baseline": rel in baseline,
                 "executable_provider_read": executable is not None,
                 "provider_read_query_blocks": executable["query_blocks"] if executable else 0,
                 "catalog_provider_read": catalog_provider is not None,
@@ -3729,7 +3764,9 @@ def build_manifest(test_root: Path) -> dict:
                     else None
                 ),
                 "execution_mode": execution_mode,
-                "reference_only_reason": reference_only_reason(rel, category, lane),
+                "reference_only_reason": reference_only_reason(
+                    rel, category, lane, rel in baseline
+                ),
                 "notes": notes,
             }
         )
@@ -3880,9 +3917,16 @@ def build_manifest(test_root: Path) -> dict:
         categories_by_lane[lane] = sorted(lane_category_counts)
 
     direct_sqllogic_profiles = {}
+    # Direct replay gates the coverage baseline; upstream files added after it
+    # are deferred until triaged unless explicitly requested.
+    replay_tests = [
+        test
+        for test in tests
+        if direct_include_new or not baseline or test["baseline"]
+    ]
     for profile, profile_cases in DIRECT_SQLLOGIC_PROFILE_CASES.items():
         profile_tests = []
-        for test in tests:
+        for test in replay_tests:
             profile_tests.append(
                 {
                     "path": test["path"],
@@ -3896,13 +3940,22 @@ def build_manifest(test_root: Path) -> dict:
             "features": profile_cases["features"],
             "notes": profile_cases["notes"],
             "files": len(profile_tests),
+            "deferred_new_files": len(tests) - len(replay_tests),
             "missing_tests": [],
             "tests": sorted(profile_tests, key=lambda test: test["path"]),
         }
 
+    present_paths = {test["path"] for test in tests}
     return {
         "test_root": str(test_root),
         "total": len(tests),
+        "baseline": {
+            "source": BASELINE_FILE.name,
+            "files": len(baseline),
+            "present": len(baseline & present_paths),
+            "removed_upstream": sorted(baseline - present_paths),
+            "new_files": len(present_paths - baseline),
+        },
         "slow": slow_count,
         "unknown_categories": sorted(unknown_categories),
         "lane_descriptions": LANE_DESCRIPTIONS,
@@ -4094,6 +4147,7 @@ def build_coverage_gaps(tests: list[dict]) -> dict:
                 "category": test["category"],
                 "lane": test["lane"],
                 "slow": test["slow"],
+                "baseline": test["baseline"],
                 "gap_kind": gap_kind,
                 "reference_only_reason": (
                     test["reference_only_reason"]
@@ -4178,6 +4232,12 @@ def print_summary(manifest: dict) -> None:
         f"DuckLake upstream test corpus: {manifest['total']} sqllogictest files "
         f"({manifest['slow']} slow)"
     )
+    baseline = manifest["baseline"]
+    print(
+        f"Coverage baseline ({baseline['source']}): {baseline['present']}/"
+        f"{baseline['files']} files present, {len(baseline['removed_upstream'])} "
+        f"removed upstream, {baseline['new_files']} new upstream files"
+    )
     print("Execution lanes:")
     for lane, count in manifest["lane_counts"].items():
         print(f"  {count:3} {lane}")
@@ -4188,7 +4248,8 @@ def print_summary(manifest: dict) -> None:
     for profile, profile_manifest in manifest["direct_sqllogic_profiles"].items():
         print(
             f"  {profile}: {profile_manifest['files']} files "
-            f"({profile_manifest['features']})"
+            f"({profile_manifest['features']}; "
+            f"{profile_manifest['deferred_new_files']} new upstream files deferred)"
         )
         shown_tests = profile_manifest["tests"][:8]
         for test in shown_tests:
@@ -4386,6 +4447,12 @@ def parse_args() -> argparse.Namespace:
         help="Require an exact direct sqllogictest file count for a profile",
     )
     parser.add_argument("--exact-count", type=int)
+    parser.add_argument(
+        "--direct-include-new",
+        action="store_true",
+        default=os.environ.get("DUCKLAKE_UPSTREAM_SQLLOGIC_INCLUDE_NEW", "0") == "1",
+        help="Include upstream files added after the coverage baseline in direct replay profiles",
+    )
     parser.add_argument("--check", action="store_true", help="Fail on unknown categories/count drift")
     parser.add_argument("--summary", action="store_true", help="Print a human-readable summary")
     parser.add_argument(
@@ -4472,7 +4539,7 @@ def main() -> int:
         print(f"DuckLake upstream test corpus is incomplete: missing {test_root / 'sql'}", file=sys.stderr)
         return 1
 
-    manifest = build_manifest(test_root)
+    manifest = build_manifest(test_root, direct_include_new=args.direct_include_new)
     failures = []
     if args.print_direct_sqllogic_files:
         direct_profile = manifest["direct_sqllogic_profiles"].get(

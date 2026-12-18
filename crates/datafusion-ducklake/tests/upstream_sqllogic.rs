@@ -1,3 +1,8 @@
+#[path = "support/upstream_syntax.rs"]
+mod upstream_syntax;
+
+use upstream_syntax::normalize_upstream_sqllogictest_syntax;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::error::Error;
@@ -429,7 +434,11 @@ fn filter_direct_replay_blocks(
             index += 1;
             continue;
         }
-        if lower.starts_with("mode ") {
+        let starts_record = index == 0 || {
+            let previous = lines[index - 1].trim();
+            previous.is_empty() || previous.starts_with('#')
+        };
+        if lower.starts_with("mode ") || (starts_record && lower.starts_with("set ")) {
             out.push(format!(
                 "# datafusion-ducklake-provider direct-skip: skip_duckdb_only unsupported DuckDB sqllogictest mode at line {}: {}",
                 index + 1,
@@ -1198,8 +1207,10 @@ async fn upstream_sqllogic_selected_files_when_enabled() {
     {
         reset_profile_state_before_file(profile).await.unwrap();
         let path = run_upstream_file_path(file);
-        let script = std::fs::read_to_string(&path)
-            .unwrap_or_else(|err| panic!("read upstream sqllogictest {}: {err}", path.display()));
+        let script =
+            normalize_upstream_sqllogictest_syntax(&std::fs::read_to_string(&path).unwrap_or_else(
+                |err| panic!("read upstream sqllogictest {}: {err}", path.display()),
+            ));
         let stats = run_sqllogic_script(profile, file, &script).await.unwrap();
         aggregate.merge(stats);
     }

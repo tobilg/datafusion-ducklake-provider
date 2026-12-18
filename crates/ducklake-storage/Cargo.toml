@@ -1,6 +1,6 @@
 [package]
 name = "ducklake-storage"
-version = "0.2.0"
+version = "0.3.0"
 description = "Async DuckLake catalog backends and metadata maintenance hooks."
 edition.workspace = true
 license.workspace = true
@@ -14,7 +14,7 @@ keywords = ["ducklake", "lakehouse", "catalog"]
 async-trait.workspace = true
 arrow.workspace = true
 chrono.workspace = true
-ducklake-catalog = { version = "0.2.0", path = "../ducklake-catalog" }
+ducklake-catalog = { version = "0.3.0", path = "../ducklake-catalog" }
 object_store.workspace = true
 parquet.workspace = true
 arrow-schema.workspace = true

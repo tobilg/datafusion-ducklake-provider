@@ -98,7 +98,7 @@ impl DuckLakeMaterializeExec {
         projection: Option<Vec<usize>>,
         limit: Option<usize>,
     ) -> Result<Self> {
-        let output_schema = projected_schema(&full_schema, projection.as_ref())?;
+        let output_schema = projected_schema(&full_schema, projection.as_deref())?;
         let properties = Arc::new(PlanProperties::new(
             EquivalenceProperties::new(Arc::clone(&output_schema)),
             Partitioning::UnknownPartitioning(specs.len().max(1)),

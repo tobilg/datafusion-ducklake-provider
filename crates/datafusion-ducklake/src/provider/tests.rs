@@ -693,3 +693,68 @@ fn utc_timestamp_micros(
     );
     micros_from_timestamp(timestamp, "test", "test").unwrap()
 }
+
+#[test]
+fn narrowing_file_read_casts_round_half_away_from_zero_like_duckdb() {
+    // Expected values match DuckDB 2.0.1 casts of the same inputs.
+    let nanos: ArrayRef = Arc::new(TimestampNanosecondArray::from(vec![
+        Some(1_580_732_614_123_456_789),
+        Some(1_580_732_614_123_456_499),
+        Some(-500),
+        Some(-499),
+        None,
+    ]));
+    let micros =
+        cast_file_read_array(&nanos, &DataType::Timestamp(TimeUnit::Microsecond, None)).unwrap();
+    let micros = micros
+        .as_any()
+        .downcast_ref::<TimestampMicrosecondArray>()
+        .unwrap();
+    assert_eq!(
+        micros.iter().collect::<Vec<_>>(),
+        vec![
+            Some(1_580_732_614_123_457),
+            Some(1_580_732_614_123_456),
+            Some(-1),
+            Some(0),
+            None,
+        ]
+    );
+
+    let utc = Some(Arc::<str>::from("UTC"));
+    let micros_tz: ArrayRef = Arc::new(
+        TimestampMicrosecondArray::from(vec![-500_000, 1_500_000, 1_499_999])
+            .with_timezone_opt(utc.clone()),
+    );
+    let seconds = cast_file_read_array(
+        &micros_tz,
+        &DataType::Timestamp(TimeUnit::Second, utc.clone()),
+    )
+    .unwrap();
+    assert_eq!(
+        seconds.data_type(),
+        &DataType::Timestamp(TimeUnit::Second, utc)
+    );
+    let seconds = seconds
+        .as_any()
+        .downcast_ref::<TimestampSecondArray>()
+        .unwrap();
+    assert_eq!(seconds.values().to_vec(), vec![-1, 2, 1]);
+
+    let time_nanos: ArrayRef = Arc::new(Time64NanosecondArray::from(vec![43_200_123_456_500]));
+    let time_micros =
+        cast_file_read_array(&time_nanos, &DataType::Time64(TimeUnit::Microsecond)).unwrap();
+    let time_micros = time_micros
+        .as_any()
+        .downcast_ref::<Time64MicrosecondArray>()
+        .unwrap();
+    assert_eq!(time_micros.value(0), 43_200_123_457);
+
+    let widened =
+        cast_file_read_array(&micros_tz, &DataType::Timestamp(TimeUnit::Nanosecond, None)).unwrap();
+    let widened = widened
+        .as_any()
+        .downcast_ref::<TimestampNanosecondArray>()
+        .unwrap();
+    assert_eq!(widened.value(0), -500_000_000);
+}

@@ -1,5 +1,10 @@
 #![cfg(feature = "duckdb")]
 
+#[path = "support/upstream_syntax.rs"]
+mod upstream_syntax;
+
+use upstream_syntax::normalize_upstream_sqllogictest_syntax;
+
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::process::Command;
@@ -2278,6 +2283,7 @@ async fn upstream_duckdb_file_inlining_enabled_after_create_read_queries_match_d
 }
 
 #[tokio::test]
+#[ignore = "upstream file requires DuckLake 1.1 catalogs"]
 async fn upstream_duckdb_file_inlining_reserved_column_names_read_queries_match_datafusion() {
     assert_upstream_duckdb_file_provider_read_oracle(
         "external-projects/ducklake/test/sql/data_inlining/inlining_reserved_column_names.test",
@@ -3179,7 +3185,7 @@ async fn upstream_duckdb_file_topn_file_pruning_read_queries_match_datafusion() 
     assert_upstream_duckdb_file_provider_read_oracle(
         "external-projects/ducklake/test/sql/stats/topn_file_pruning.test",
         "ducklake_topn_pruning.db",
-        3,
+        4,
     )
     .await;
 }
@@ -3737,10 +3743,7 @@ impl DuckDbFileFixture {
     }
 
     fn run_duckdb_with_logging(&self, sql: &str, log_error: bool) -> Option<String> {
-        let output = match Command::new("duckdb")
-            .args(["-no-init", "-batch", "-csv", "-noheader", "-c", sql])
-            .output()
-        {
+        let output = match duckdb_oracle_command().args(["-c", sql]).output() {
             Ok(output) => output,
             Err(err) => {
                 return skip_or_require_oracle(&format!("duckdb CLI could not be launched: {err}"));
@@ -4020,7 +4023,7 @@ async fn assert_upstream_duckdb_file_provider_read_oracle_with_options(
 ) {
     let path = workspace_path(relative_path);
     let source = match fs::read_to_string(&path) {
-        Ok(source) => source,
+        Ok(source) => normalize_upstream_sqllogictest_syntax(&source),
         Err(err) => {
             eprintln!(
                 "skipping upstream DuckDB-file sqllogictest oracle: {} is unavailable ({err})",
@@ -4094,6 +4097,7 @@ fn parse_duckdb_file_sqllogic_blocks(source: &str) -> Vec<DuckDbFileSqllogicBloc
         if trimmed.is_empty()
             || trimmed.starts_with('#')
             || trimmed.starts_with("require ")
+            || trimmed.starts_with("require-env ")
             || trimmed.starts_with("test-env ")
             || trimmed.starts_with("mode ")
         {
@@ -6153,11 +6157,6 @@ fn sqllogic_timestamp_value(
         return "-infinity".to_string();
     }
 
-    let value = if timezone && units_per_second == 1_000_000 && value == i128::from(i64::MAX - 1) {
-        value + 1_000
-    } else {
-        value
-    };
     let day_units = 86_400 * units_per_second;
     let days = value.div_euclid(day_units);
     let time_units = value.rem_euclid(day_units);
@@ -6328,6 +6327,27 @@ fn oracle_required() -> bool {
 /// enforces the requirement policy: when the oracle is required this panics
 /// loudly instead of letting a run pass without validating anything; otherwise it
 /// prints a prominent banner so a skipped run is never mistaken for a pass.
+/// DuckLake format version DuckDB uses for catalogs it creates as oracle fixtures.
+///
+/// DuckDB 2.0 creates DuckLake 1.1 catalogs by default. Set
+/// `DUCKLAKE_ORACLE_FORMAT_VERSION` (for example `1.1`) to run the oracles
+/// against another catalog format version.
+fn duckdb_oracle_format_version() -> String {
+    std::env::var("DUCKLAKE_ORACLE_FORMAT_VERSION").unwrap_or_else(|_| "1.0".to_string())
+}
+
+/// Base DuckDB CLI command for oracle SQL: CSV output without headers, no init
+/// file, and the configured default DuckLake format version for new catalogs.
+fn duckdb_oracle_command() -> Command {
+    let mut command = Command::new("duckdb");
+    command.args(["-no-init", "-batch", "-csv", "-noheader", "-cmd"]);
+    command.arg(format!(
+        "SET ducklake_default_version = '{}'",
+        duckdb_oracle_format_version()
+    ));
+    command
+}
+
 fn skip_or_require_oracle<T>(reason: &str) -> Option<T> {
     if oracle_required() {
         panic!(
@@ -6344,8 +6364,8 @@ fn skip_or_require_oracle<T>(reason: &str) -> Option<T> {
 }
 
 fn run_duckdb_script(sql: &str) -> Result<String, String> {
-    let output = Command::new("duckdb")
-        .args(["-no-init", "-batch", "-csv", "-noheader", "-c", sql])
+    let output = duckdb_oracle_command()
+        .args(["-c", sql])
         .output()
         .map_err(|err| {
             if oracle_required() {

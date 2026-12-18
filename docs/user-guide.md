@@ -60,8 +60,8 @@ For the default SQLite backend:
 
 ```toml
 [dependencies]
-datafusion-ducklake-provider = { version = "0.2.0" }
-ducklake-storage = { version = "0.2.0" }
+datafusion-ducklake-provider = { version = "0.3.0" }
+ducklake-storage = { version = "0.3.0" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -69,12 +69,12 @@ Select features to match the backends you need:
 
 ```toml
 # SQLite plus S3-compatible object-store access.
-datafusion-ducklake-provider = { version = "0.2.0", features = ["sqlite", "object-store-s3"] }
-ducklake-storage = { version = "0.2.0", features = ["sqlite", "object-store-s3"] }
+datafusion-ducklake-provider = { version = "0.3.0", features = ["sqlite", "object-store-s3"] }
+ducklake-storage = { version = "0.3.0", features = ["sqlite", "object-store-s3"] }
 
 # Remote-only build without SQLite or DuckDB native driver crates.
-datafusion-ducklake-provider = { version = "0.2.0", default-features = false, features = ["remote"] }
-ducklake-storage = { version = "0.2.0", default-features = false, features = ["remote"] }
+datafusion-ducklake-provider = { version = "0.3.0", default-features = false, features = ["remote"] }
+ducklake-storage = { version = "0.3.0", default-features = false, features = ["remote"] }
 ```
 
 `datafusion-ducklake-provider` re-exports its pinned DataFusion dependency as
