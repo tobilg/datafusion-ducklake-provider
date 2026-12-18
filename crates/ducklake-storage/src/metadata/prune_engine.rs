@@ -91,6 +91,9 @@ pub(crate) const VERSIONED_METADATA_TABLES: &[&str] = &[
     "ducklake_macro",
 ];
 
+/// Versioned metadata tables that only exist in DuckLake 1.1 catalogs.
+pub(crate) const V1_1_VERSIONED_METADATA_TABLES: &[&str] = &["ducklake_view_column_tag"];
+
 pub(crate) const MACRO_DEPENDENT_METADATA_TABLES: &[&str] =
     &["ducklake_macro_impl", "ducklake_macro_parameters"];
 
@@ -216,6 +219,11 @@ pub(crate) fn delete_unreferenced_versioned_metadata_sync(
     let predicate = unreferenced_versioned_metadata_predicate(&snapshot);
     for table in VERSIONED_METADATA_TABLES {
         executor.delete_where(table, None, &predicate)?;
+    }
+    for table in V1_1_VERSIONED_METADATA_TABLES {
+        if executor.table_exists(table)? {
+            executor.delete_where(table, None, &predicate)?;
+        }
     }
     Ok(())
 }
@@ -413,6 +421,11 @@ pub(crate) async fn delete_unreferenced_versioned_metadata_async(
     let predicate = unreferenced_versioned_metadata_predicate(&snapshot);
     for table in VERSIONED_METADATA_TABLES {
         executor.delete_where(table, None, &predicate).await?;
+    }
+    for table in V1_1_VERSIONED_METADATA_TABLES {
+        if executor.table_exists(table).await? {
+            executor.delete_where(table, None, &predicate).await?;
+        }
     }
     Ok(())
 }

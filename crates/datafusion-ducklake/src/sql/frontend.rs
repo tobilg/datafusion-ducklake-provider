@@ -90,7 +90,12 @@ async fn ducklake_sql_without_transaction(ctx: &SessionContext, sql: &str) -> Re
     reject_unsupported_constraint_create_table(&statement)?;
 
     match ducklake_setting_sql_action(&statement)? {
-        DuckLakeSqlAction::SetConfig(rewritten_sql) => ctx.sql(&rewritten_sql).await,
+        DuckLakeSqlAction::SetConfig(rewritten_sql) => {
+            // Settings such as the default catalog version are set before the
+            // first ATTACH, which is what otherwise registers the namespace.
+            crate::config::ensure_ducklake_config_options(ctx);
+            ctx.sql(&rewritten_sql).await
+        }
         DuckLakeSqlAction::ResetTargetFileSize => {
             reset_ducklake_target_file_size(ctx)?;
             Ok(empty_dataframe(ctx))

@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 
 use ducklake_catalog::{
     CatalogError, DataFile, PartitionTransform, ResolvedFilePartitionValue,
-    ResolvedInlinedDataTable, ResolvedMappingTarget, SUPPORTED_VERSION, Snapshot, SnapshotSelector,
-    TableScanPlan, resolve_files, resolve_snapshot, try_build_schema,
+    ResolvedInlinedDataTable, ResolvedMappingTarget, Snapshot, SnapshotSelector, TableScanPlan,
+    resolve_files, resolve_snapshot, try_build_schema,
 };
 
 use crate::{
@@ -19,13 +19,7 @@ pub async fn plan_table_scan<B: CatalogBackend + ?Sized>(
     selector: SnapshotSelector,
 ) -> Result<TableScanPlan> {
     let meta = backend.metadata().await?;
-    if meta.version != SUPPORTED_VERSION {
-        return Err(CatalogError::UnsupportedVersion {
-            found: meta.version.clone(),
-            supported: SUPPORTED_VERSION.into(),
-        }
-        .into());
-    }
+    meta.format_version()?;
     if meta.encrypted {
         return Err(StorageError::Unsupported(
             "Encrypted DuckLake catalogs are not supported".into(),
@@ -208,13 +202,7 @@ pub async fn list_table_info<B: CatalogBackend + ?Sized>(
     selector: SnapshotSelector,
 ) -> Result<Vec<TableInfo>> {
     let meta = backend.metadata().await?;
-    if meta.version != SUPPORTED_VERSION {
-        return Err(CatalogError::UnsupportedVersion {
-            found: meta.version.clone(),
-            supported: SUPPORTED_VERSION.into(),
-        }
-        .into());
-    }
+    meta.format_version()?;
     if meta.encrypted {
         return Err(StorageError::Unsupported(
             "Encrypted DuckLake catalogs are not supported".into(),
@@ -300,13 +288,7 @@ pub async fn list_catalog_paths<B: CatalogBackend + ?Sized>(
     selector: SnapshotSelector,
 ) -> Result<Vec<ListedCatalogPath>> {
     let meta = backend.metadata().await?;
-    if meta.version != SUPPORTED_VERSION {
-        return Err(CatalogError::UnsupportedVersion {
-            found: meta.version.clone(),
-            supported: SUPPORTED_VERSION.into(),
-        }
-        .into());
-    }
+    meta.format_version()?;
     if meta.encrypted {
         return Err(StorageError::Unsupported(
             "Encrypted DuckLake catalogs are not supported".into(),
@@ -387,13 +369,7 @@ pub async fn list_snapshots<B: CatalogBackend + ?Sized>(
     backend: &B,
 ) -> Result<Vec<ListedSnapshot>> {
     let meta = backend.metadata().await?;
-    if meta.version != SUPPORTED_VERSION {
-        return Err(CatalogError::UnsupportedVersion {
-            found: meta.version.clone(),
-            supported: SUPPORTED_VERSION.into(),
-        }
-        .into());
-    }
+    meta.format_version()?;
     if meta.encrypted {
         return Err(StorageError::Unsupported(
             "Encrypted DuckLake catalogs are not supported".into(),
@@ -437,13 +413,7 @@ pub async fn current_snapshot_id<B: CatalogBackend + ?Sized>(
     backend: &B,
 ) -> Result<ducklake_catalog::SnapshotId> {
     let meta = backend.metadata().await?;
-    if meta.version != SUPPORTED_VERSION {
-        return Err(CatalogError::UnsupportedVersion {
-            found: meta.version.clone(),
-            supported: SUPPORTED_VERSION.into(),
-        }
-        .into());
-    }
+    meta.format_version()?;
     if meta.encrypted {
         return Err(StorageError::Unsupported(
             "Encrypted DuckLake catalogs are not supported".into(),
@@ -456,13 +426,7 @@ pub async fn current_snapshot_id<B: CatalogBackend + ?Sized>(
 
 pub async fn catalog_settings<B: CatalogBackend + ?Sized>(backend: &B) -> Result<CatalogSettings> {
     let meta = backend.metadata().await?;
-    if meta.version != SUPPORTED_VERSION {
-        return Err(CatalogError::UnsupportedVersion {
-            found: meta.version.clone(),
-            supported: SUPPORTED_VERSION.into(),
-        }
-        .into());
-    }
+    meta.format_version()?;
     if meta.encrypted {
         return Err(StorageError::Unsupported(
             "Encrypted DuckLake catalogs are not supported".into(),
@@ -483,13 +447,7 @@ pub async fn list_options<B: CatalogBackend + ?Sized>(
     selector: SnapshotSelector,
 ) -> Result<Vec<ListedOption>> {
     let meta = backend.metadata().await?;
-    if meta.version != SUPPORTED_VERSION {
-        return Err(CatalogError::UnsupportedVersion {
-            found: meta.version.clone(),
-            supported: SUPPORTED_VERSION.into(),
-        }
-        .into());
-    }
+    meta.format_version()?;
     if meta.encrypted {
         return Err(StorageError::Unsupported(
             "Encrypted DuckLake catalogs are not supported".into(),
@@ -559,13 +517,7 @@ pub async fn list_tags<B: CatalogBackend + ?Sized>(
     selector: SnapshotSelector,
 ) -> Result<Vec<ListedTag>> {
     let meta = backend.metadata().await?;
-    if meta.version != SUPPORTED_VERSION {
-        return Err(CatalogError::UnsupportedVersion {
-            found: meta.version.clone(),
-            supported: SUPPORTED_VERSION.into(),
-        }
-        .into());
-    }
+    meta.format_version()?;
     if meta.encrypted {
         return Err(StorageError::Unsupported(
             "Encrypted DuckLake catalogs are not supported".into(),

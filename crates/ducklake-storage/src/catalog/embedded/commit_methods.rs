@@ -258,7 +258,15 @@ macro_rules! impl_embedded_sync_table_data_commit_ops {
                 schema_version: i64,
                 schema: &ducklake_catalog::TableSchema,
             ) -> $crate::Result<String> {
+                let columns = $crate::inlined_values::inlined_system_columns_from_rows(
+                    run_catalog_query(
+                        tx,
+                        &$crate::catalog_queries::global_metadata_value("version"),
+                        $crate::catalog_queries::opt_string_value,
+                    )?,
+                )?;
                 $crate::inlined_values::ensure_inlined_data_table_sync(
+                    columns,
                     table_id,
                     schema_version,
                     schema,
@@ -682,7 +690,17 @@ macro_rules! impl_embedded_inlined_mutation_helpers {
             deletions: &[$crate::InlinedDataDeletionCommit],
             new_snapshot: i64,
         ) -> $crate::Result<i64> {
+            if deletions.is_empty() {
+                return Ok(0);
+            }
+            let columns =
+                $crate::inlined_values::inlined_system_columns_from_rows(run_catalog_query(
+                    tx,
+                    &$crate::catalog_queries::global_metadata_value("version"),
+                    $crate::catalog_queries::opt_string_value,
+                )?)?;
             $crate::inlined_values::apply_inlined_data_deletions_row_by_row_sync(
+                columns,
                 deletions,
                 new_snapshot,
                 $crate::embedded_reads::quote_identifier,
@@ -709,7 +727,17 @@ macro_rules! impl_embedded_inlined_mutation_helpers {
             flushed_tables: &[$crate::FlushedInlinedDataCommit],
             flush_snapshot: i64,
         ) -> $crate::Result<i64> {
+            if flushed_tables.is_empty() {
+                return Ok(0);
+            }
+            let columns =
+                $crate::inlined_values::inlined_system_columns_from_rows(run_catalog_query(
+                    tx,
+                    &$crate::catalog_queries::global_metadata_value("version"),
+                    $crate::catalog_queries::opt_string_value,
+                )?)?;
             $crate::inlined_values::delete_flushed_inlined_data_row_by_row_sync(
+                columns,
                 flushed_tables,
                 flush_snapshot,
                 $crate::embedded_reads::quote_identifier,
@@ -798,8 +826,16 @@ macro_rules! impl_embedded_inlined_mutation_helpers {
                 |query| run_catalog_query(tx, query, $crate::catalog_queries::string_value),
                 |table_name| $table_exists(tx, table_name),
                 |table_name, new_snapshot| {
+                    let columns = $crate::inlined_values::inlined_system_columns_from_rows(
+                        run_catalog_query(
+                            tx,
+                            &$crate::catalog_queries::global_metadata_value("version"),
+                            $crate::catalog_queries::opt_string_value,
+                        )?,
+                    )?;
                     tx.execute(
                         &$crate::inlined_values::close_all_inlined_data_rows_sql(
+                            columns,
                             &$crate::embedded_reads::quote_identifier(table_name),
                             "?1",
                         ),

@@ -847,6 +847,19 @@ impl QuackCatalog {
             .unwrap_or(table)
     }
 
+    async fn inlined_system_columns(&self) -> Result<crate::inlined_values::InlinedSystemColumns> {
+        let version = self
+            .query_sql(crate::inlined_values::catalog_version_sql(
+                &self.metadata_table_identifier("ducklake_metadata"),
+            ))
+            .await?
+            .typed_rows()
+            .next()
+            .map(|row| row.get_string(0))
+            .transpose()?;
+        crate::inlined_values::InlinedSystemColumns::for_catalog_version(version.as_deref())
+    }
+
     fn dynamic_metadata_table_identifier(&self, table_name: &str) -> String {
         let Some(catalog) = self.metadata_catalog.as_deref() else {
             return quack_quote_identifier(table_name);
@@ -2182,6 +2195,7 @@ fn is_quack_metadata_identifier(identifier: &str) -> bool {
             | "ducklake_table_stats"
             | "ducklake_tag"
             | "ducklake_view"
+            | "ducklake_view_column_tag"
     ) || identifier.starts_with("ducklake_inlined_data_")
         || identifier.starts_with("ducklake_inlined_delete_")
 }
@@ -2260,7 +2274,9 @@ impl_async_inlined_read_executor!(
                 quack_quote_identifier,
             )?;
             let table_identifier = this.dynamic_metadata_table_identifier(&table.table_name);
+            let columns = this.inlined_system_columns().await?;
             let sql = crate::inlined_values::read_inlined_data_sql(
+                columns,
                 &table_identifier,
                 &projection,
                 &snapshot.0.to_string(),
@@ -2281,7 +2297,9 @@ impl_async_inlined_read_executor!(
                 quack_quote_identifier,
             )?;
             let table_identifier = this.dynamic_metadata_table_identifier(&table.table_name);
+            let columns = this.inlined_system_columns().await?;
             let sql = crate::inlined_values::read_inlined_data_with_metadata_sql(
+                columns,
                 &table_identifier,
                 &projection,
                 &snapshot.0.to_string(),
@@ -2351,6 +2369,38 @@ impl crate::catalog_initialization_methods::CatalogInitializationExecutor for Qu
                                         catalog.query_sql(statement).await?;
                                     }
                                     Ok(())
+                                })
+                            },
+                        )
+                        .await
+                    },
+                    || async {
+                        let metadata_catalog = self.metadata_catalog.clone();
+                        self.run_unlocked_write_transaction(
+                            "Quack catalog migration",
+                            None,
+                            None,
+                            |catalog| {
+                                Box::pin(async move {
+                                    crate::catalog_initialization_methods::migrate_to_v1_1_async(
+                                        metadata_catalog.as_deref(),
+                                        |sql: String| async move {
+                                            catalog
+                                                .query_sql(sql)
+                                                .await?
+                                                .typed_rows()
+                                                .map(|row| {
+                                                    (0..row.values.len())
+                                                        .map(|idx| row.opt_string(idx))
+                                                        .collect::<Result<Vec<_>>>()
+                                                })
+                                                .collect::<Result<Vec<_>>>()
+                                        },
+                                        |sql: String| async move {
+                                            catalog.query_sql(sql).await.map(|_| ())
+                                        },
+                                    )
+                                    .await
                                 })
                             },
                         )

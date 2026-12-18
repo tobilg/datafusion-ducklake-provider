@@ -21,7 +21,7 @@ use arrow::datatypes::{
 use arrow::json::ReaderBuilder;
 use arrow::record_batch::RecordBatch;
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, NaiveTime, Timelike, Utc};
-use ducklake_catalog::{DuckLakeType, SchemaField, TableId};
+use ducklake_catalog::{DuckLakeType, DuckLakeVersion, SchemaField, TableId};
 
 pub(crate) use crate::ducklake_sql_string_literal as sql_string_literal;
 use crate::{
@@ -1221,10 +1221,19 @@ where
     }
 }
 
-pub(crate) fn create_inlined_data_table_sql(table: &str, column_defs: &str) -> String {
+pub(crate) fn create_inlined_data_table_sql(
+    columns: InlinedSystemColumns,
+    table: &str,
+    column_defs: &str,
+) -> String {
+    let InlinedSystemColumns {
+        row_id,
+        begin_snapshot,
+        end_snapshot,
+    } = columns;
     format!(
         "CREATE TABLE IF NOT EXISTS {table}(\
-         row_id BIGINT, begin_snapshot BIGINT, end_snapshot BIGINT{column_defs}\
+         {row_id} BIGINT, {begin_snapshot} BIGINT, {end_snapshot} BIGINT{column_defs}\
          )"
     )
 }
@@ -2622,6 +2631,42 @@ fn unsupported_inlined_column_type(ty: &DuckLakeType) -> Result<String> {
     )))
 }
 
+/// Rejects top-level user columns that collide with the system columns of an
+/// inlined data table. Other `_ducklake_` names are refused when a column is
+/// created, so a table that predates the 1.1 migration can still inline.
+fn validate_inlined_column_names(
+    columns: InlinedSystemColumns,
+    schema: &TableSchema,
+) -> Result<()> {
+    for field in &schema.columns {
+        if !columns.conflicts_with(&field.name) {
+            continue;
+        }
+        return Err(if columns.is_prefixed() {
+            crate::reserved_column_name_error(&field.name)
+        } else {
+            StorageError::Unsupported(format!(
+                "Inlined append writes cannot use reserved DuckLake inlined-data column name {}",
+                field.name
+            ))
+        });
+    }
+    Ok(())
+}
+
+/// Query for the catalog's format version, as one optional text value.
+pub(crate) fn catalog_version_sql(metadata_table: &str) -> String {
+    format!("SELECT value FROM {metadata_table} WHERE key = 'version' AND scope IS NULL")
+}
+
+/// Reads the system column names from the rows of the catalog's global
+/// `version` metadata value.
+pub(crate) fn inlined_system_columns_from_rows(
+    rows: Vec<Option<String>>,
+) -> Result<InlinedSystemColumns> {
+    InlinedSystemColumns::for_catalog_version(rows.into_iter().next().flatten().as_deref())
+}
+
 pub(crate) fn validate_inlined_write_schema<T>(
     schema: &TableSchema,
     mut validate_type: T,
@@ -2639,12 +2684,6 @@ fn validate_inlined_write_field<T>(field: &SchemaField, validate_type: &mut T) -
 where
     T: FnMut(&SchemaField) -> Result<()>,
 {
-    if is_inlined_system_column_name(&field.name) {
-        return Err(StorageError::Unsupported(format!(
-            "Inlined append writes cannot use reserved DuckLake inlined-data column name {}",
-            field.name
-        )));
-    }
     match field.ducklake_type {
         DuckLakeType::Geometry => Err(StorageError::Unsupported(
             "Inlined append writes do not support DuckLake GEOMETRY columns".into(),
@@ -2684,11 +2723,54 @@ fn validate_nested_field_shape(field: &SchemaField) -> Result<()> {
     }
 }
 
-fn is_inlined_system_column_name(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "row_id" | "begin_snapshot" | "end_snapshot"
-    )
+/// Names of the system columns that precede the user columns of an inlined
+/// data table. DuckLake 1.1 prefixes them so they cannot collide with user
+/// columns; inlined delete tables keep their unprefixed names in every version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct InlinedSystemColumns {
+    pub(crate) row_id: &'static str,
+    pub(crate) begin_snapshot: &'static str,
+    pub(crate) end_snapshot: &'static str,
+}
+
+impl InlinedSystemColumns {
+    pub(crate) const LEGACY: Self = Self {
+        row_id: "row_id",
+        begin_snapshot: "begin_snapshot",
+        end_snapshot: "end_snapshot",
+    };
+    pub(crate) const PREFIXED: Self = Self {
+        row_id: "_ducklake_row_id",
+        begin_snapshot: "_ducklake_begin_snapshot",
+        end_snapshot: "_ducklake_end_snapshot",
+    };
+
+    pub(crate) fn for_version(version: DuckLakeVersion) -> Self {
+        if version.supports_v1_1_metadata() {
+            Self::PREFIXED
+        } else {
+            Self::LEGACY
+        }
+    }
+
+    /// Parses the catalog's `version` metadata value.
+    pub(crate) fn for_catalog_version(version: Option<&str>) -> Result<Self> {
+        let version = version.ok_or_else(|| {
+            StorageError::Backend("DuckLake catalog metadata has no version".into())
+        })?;
+        Ok(Self::for_version(DuckLakeVersion::parse(version)?))
+    }
+
+    fn is_prefixed(self) -> bool {
+        self == Self::PREFIXED
+    }
+
+    /// Whether a user column name equals one of the system column names.
+    fn conflicts_with(self, name: &str) -> bool {
+        [self.row_id, self.begin_snapshot, self.end_snapshot]
+            .iter()
+            .any(|system| system.eq_ignore_ascii_case(name))
+    }
 }
 
 pub(crate) fn validate_inlined_append_for_dialect(
@@ -2707,6 +2789,7 @@ pub(crate) fn validate_inlined_append_for_dialect(
 
 #[cfg(any(feature = "sqlite", feature = "duckdb", test))]
 pub(crate) fn ensure_inlined_data_table_sync<Lookup, Register, Create, Quote, TableIdentifier>(
+    columns: InlinedSystemColumns,
     table_id: TableId,
     schema_version: i64,
     schema: &TableSchema,
@@ -2724,6 +2807,7 @@ where
     Quote: FnMut(&str) -> String,
     TableIdentifier: FnMut(&str) -> String,
 {
+    validate_inlined_column_names(columns, schema)?;
     if let Some(table_name) = lookup_existing(table_id, schema_version)? {
         return Ok(table_name);
     }
@@ -2735,7 +2819,11 @@ where
         inlined_column_type(field, dialect)
     })?;
     let table = table_identifier(&table_name);
-    create_table(&create_inlined_data_table_sql(&table, &column_defs))?;
+    create_table(&create_inlined_data_table_sql(
+        columns,
+        &table,
+        &column_defs,
+    ))?;
     Ok(table_name)
 }
 
@@ -2749,6 +2837,7 @@ pub(crate) async fn ensure_inlined_data_table_async<
     Quote,
     TableIdentifier,
 >(
+    columns: InlinedSystemColumns,
     table_id: TableId,
     schema_version: i64,
     schema: &TableSchema,
@@ -2769,6 +2858,7 @@ where
     Quote: FnMut(&str) -> String,
     TableIdentifier: FnMut(&str) -> String,
 {
+    validate_inlined_column_names(columns, schema)?;
     if let Some(table_name) = lookup_existing(table_id, schema_version).await? {
         return Ok(table_name);
     }
@@ -2780,7 +2870,7 @@ where
         inlined_column_type(field, dialect)
     })?;
     let table = table_identifier(&table_name);
-    create_table(create_inlined_data_table_sql(&table, &column_defs)).await?;
+    create_table(create_inlined_data_table_sql(columns, &table, &column_defs)).await?;
     Ok(table_name)
 }
 
@@ -2895,33 +2985,45 @@ fn duckdb_file_inlined_read_projection_casts_to_varchar(field: &SchemaField) -> 
 }
 
 pub(crate) fn read_inlined_data_sql(
+    columns: InlinedSystemColumns,
     table_identifier: &str,
     projection: &str,
     snapshot_expr: &str,
 ) -> String {
+    let InlinedSystemColumns {
+        row_id,
+        begin_snapshot,
+        end_snapshot,
+    } = columns;
     format!(
         "SELECT {projection} FROM {table_identifier} \
-         WHERE {snapshot_expr} >= begin_snapshot \
-           AND ({snapshot_expr} < end_snapshot OR end_snapshot IS NULL) \
-         ORDER BY row_id"
+         WHERE {snapshot_expr} >= {begin_snapshot} \
+           AND ({snapshot_expr} < {end_snapshot} OR {end_snapshot} IS NULL) \
+         ORDER BY {row_id}"
     )
 }
 
 pub(crate) fn read_inlined_data_with_metadata_sql(
+    columns: InlinedSystemColumns,
     table_identifier: &str,
     projection: &str,
     snapshot_expr: &str,
 ) -> String {
+    let InlinedSystemColumns {
+        row_id,
+        begin_snapshot,
+        end_snapshot,
+    } = columns;
     let user_projection = if projection.is_empty() {
         String::new()
     } else {
         format!(", {projection}")
     };
     format!(
-        "SELECT row_id, begin_snapshot{user_projection} FROM {table_identifier} \
-         WHERE {snapshot_expr} >= begin_snapshot \
-           AND ({snapshot_expr} < end_snapshot OR end_snapshot IS NULL) \
-         ORDER BY row_id"
+        "SELECT {row_id}, {begin_snapshot}{user_projection} FROM {table_identifier} \
+         WHERE {snapshot_expr} >= {begin_snapshot} \
+           AND ({snapshot_expr} < {end_snapshot} OR {end_snapshot} IS NULL) \
+         ORDER BY {row_id}"
     )
 }
 
@@ -3164,6 +3266,7 @@ where
 
 #[cfg(any(feature = "sqlite", feature = "duckdb", test))]
 pub(crate) fn apply_inlined_data_deletions_row_by_row_sync<TableIdentifier, CloseRows>(
+    columns: InlinedSystemColumns,
     deletions: &[InlinedDataDeletionCommit],
     new_snapshot: i64,
     mut table_identifier: TableIdentifier,
@@ -3178,8 +3281,13 @@ where
 {
     apply_inlined_data_deletions_sync(deletions, |deletion| {
         let table_name = table_identifier(&deletion.table_name);
-        let sql =
-            close_inlined_data_row_sql(&table_name, snapshot_param, row_id_param, not_equal_op);
+        let sql = close_inlined_data_row_sql(
+            columns,
+            &table_name,
+            snapshot_param,
+            row_id_param,
+            not_equal_op,
+        );
         close_rows(sql, &deletion.row_ids, new_snapshot)
     })
 }
@@ -3192,6 +3300,7 @@ pub(crate) async fn apply_inlined_data_deletions_bulk_sql_async<
     QueryCount,
     QueryCountFut,
 >(
+    columns: InlinedSystemColumns,
     deletions: &[InlinedDataDeletionCommit],
     new_snapshot: i64,
     mut table_identifier: TableIdentifier,
@@ -3211,6 +3320,7 @@ where
         let table_name = table_identifier(&deletion.table_name);
         let row_ids_sql = crate::sql_utils::join_i64s(&deletion.row_ids);
         execute_sql(close_inlined_data_rows_in_sql(
+            columns,
             &table_name,
             new_snapshot,
             &row_ids_sql,
@@ -3218,6 +3328,7 @@ where
         ))
         .await?;
         let changed = query_count(count_closed_inlined_data_rows_sql(
+            columns,
             &table_name,
             new_snapshot,
             &row_ids_sql,
@@ -3266,6 +3377,7 @@ where
 
 #[cfg(any(feature = "sqlite", feature = "duckdb", test))]
 pub(crate) fn delete_flushed_inlined_data_row_by_row_sync<TableIdentifier, DeleteRows>(
+    columns: InlinedSystemColumns,
     flushed_tables: &[FlushedInlinedDataCommit],
     flush_snapshot: i64,
     mut table_identifier: TableIdentifier,
@@ -3279,7 +3391,8 @@ where
 {
     delete_flushed_inlined_data_sync(flushed_tables, |flushed| {
         let table_name = table_identifier(&flushed.table_name);
-        let sql = delete_flushed_inlined_data_row_sql(&table_name, snapshot_param, row_id_param);
+        let sql =
+            delete_flushed_inlined_data_row_sql(columns, &table_name, snapshot_param, row_id_param);
         delete_rows(sql, &flushed.row_ids, flush_snapshot)
     })
 }
@@ -3292,6 +3405,7 @@ pub(crate) async fn delete_flushed_inlined_data_bulk_sql_async<
     QueryCount,
     QueryCountFut,
 >(
+    columns: InlinedSystemColumns,
     flushed_tables: &[FlushedInlinedDataCommit],
     flush_snapshot: i64,
     mut table_identifier: TableIdentifier,
@@ -3310,6 +3424,7 @@ where
         let table_name = table_identifier(&flushed.table_name);
         let row_ids_sql = crate::sql_utils::join_i64s(&flushed.row_ids);
         let matching = query_count(visible_flushed_inlined_data_rows_sql(
+            columns,
             &table_name,
             flush_snapshot,
             &row_ids_sql,
@@ -3322,12 +3437,14 @@ where
             )));
         }
         execute_sql(delete_flushed_inlined_data_rows_sql(
+            columns,
             &table_name,
             flush_snapshot,
             &row_ids_sql,
         ))
         .await?;
         let remaining = query_count(visible_flushed_inlined_data_rows_sql(
+            columns,
             &table_name,
             flush_snapshot,
             &row_ids_sql,
@@ -3579,86 +3696,127 @@ where
 }
 
 pub(crate) fn close_inlined_data_row_sql(
+    columns: InlinedSystemColumns,
     table: &str,
     snapshot_param: &str,
     row_id_param: &str,
     not_equal_op: &str,
 ) -> String {
+    let InlinedSystemColumns {
+        row_id,
+        begin_snapshot,
+        end_snapshot,
+    } = columns;
     format!(
         "UPDATE {table} \
-         SET end_snapshot = {snapshot_param} \
-         WHERE row_id = {row_id_param} \
-           AND end_snapshot IS NULL \
-           AND begin_snapshot {not_equal_op} {snapshot_param}"
+         SET {end_snapshot} = {snapshot_param} \
+         WHERE {row_id} = {row_id_param} \
+           AND {end_snapshot} IS NULL \
+           AND {begin_snapshot} {not_equal_op} {snapshot_param}"
     )
 }
 
 pub(crate) fn close_inlined_data_rows_in_sql(
+    columns: InlinedSystemColumns,
     table: &str,
     snapshot: i64,
     row_ids_sql: &str,
     not_equal_op: &str,
 ) -> String {
+    let InlinedSystemColumns {
+        row_id,
+        begin_snapshot,
+        end_snapshot,
+    } = columns;
     format!(
         "UPDATE {table} \
-         SET end_snapshot = {snapshot} \
-         WHERE row_id IN ({row_ids_sql}) \
-           AND end_snapshot IS NULL \
-           AND begin_snapshot {not_equal_op} {snapshot}"
+         SET {end_snapshot} = {snapshot} \
+         WHERE {row_id} IN ({row_ids_sql}) \
+           AND {end_snapshot} IS NULL \
+           AND {begin_snapshot} {not_equal_op} {snapshot}"
     )
 }
 
-pub(crate) fn close_all_inlined_data_rows_sql(table: &str, snapshot_expr: &str) -> String {
-    format!("UPDATE {table} SET end_snapshot = {snapshot_expr} WHERE end_snapshot IS NULL")
+pub(crate) fn close_all_inlined_data_rows_sql(
+    columns: InlinedSystemColumns,
+    table: &str,
+    snapshot_expr: &str,
+) -> String {
+    let end_snapshot = columns.end_snapshot;
+    format!("UPDATE {table} SET {end_snapshot} = {snapshot_expr} WHERE {end_snapshot} IS NULL")
 }
 
 pub(crate) fn count_closed_inlined_data_rows_sql(
+    columns: InlinedSystemColumns,
     table: &str,
     snapshot: i64,
     row_ids_sql: &str,
 ) -> String {
+    let InlinedSystemColumns {
+        row_id,
+        end_snapshot,
+        ..
+    } = columns;
     format!(
         "SELECT COUNT(*) FROM {table} \
-         WHERE row_id IN ({row_ids_sql}) AND end_snapshot = {snapshot}"
+         WHERE {row_id} IN ({row_ids_sql}) AND {end_snapshot} = {snapshot}"
     )
 }
 
 pub(crate) fn delete_flushed_inlined_data_row_sql(
+    columns: InlinedSystemColumns,
     table: &str,
     snapshot_param: &str,
     row_id_param: &str,
 ) -> String {
+    let InlinedSystemColumns {
+        row_id,
+        begin_snapshot,
+        end_snapshot,
+    } = columns;
     format!(
         "DELETE FROM {table} \
-         WHERE {snapshot_param} >= begin_snapshot \
-           AND ({snapshot_param} < end_snapshot OR end_snapshot IS NULL) \
-           AND row_id = {row_id_param}"
+         WHERE {snapshot_param} >= {begin_snapshot} \
+           AND ({snapshot_param} < {end_snapshot} OR {end_snapshot} IS NULL) \
+           AND {row_id} = {row_id_param}"
     )
 }
 
 pub(crate) fn visible_flushed_inlined_data_rows_sql(
+    columns: InlinedSystemColumns,
     table: &str,
     snapshot: i64,
     row_ids_sql: &str,
 ) -> String {
+    let InlinedSystemColumns {
+        row_id,
+        begin_snapshot,
+        end_snapshot,
+    } = columns;
     format!(
         "SELECT COUNT(*) FROM {table} \
-         WHERE {snapshot} >= begin_snapshot \
-           AND ({snapshot} < end_snapshot OR end_snapshot IS NULL) \
-           AND row_id IN ({row_ids_sql})"
+         WHERE {snapshot} >= {begin_snapshot} \
+           AND ({snapshot} < {end_snapshot} OR {end_snapshot} IS NULL) \
+           AND {row_id} IN ({row_ids_sql})"
     )
 }
 
 pub(crate) fn delete_flushed_inlined_data_rows_sql(
+    columns: InlinedSystemColumns,
     table: &str,
     snapshot: i64,
     row_ids_sql: &str,
 ) -> String {
+    let InlinedSystemColumns {
+        row_id,
+        begin_snapshot,
+        end_snapshot,
+    } = columns;
     format!(
         "DELETE FROM {table} \
-         WHERE {snapshot} >= begin_snapshot \
-           AND ({snapshot} < end_snapshot OR end_snapshot IS NULL) \
-           AND row_id IN ({row_ids_sql})"
+         WHERE {snapshot} >= {begin_snapshot} \
+           AND ({snapshot} < {end_snapshot} OR {end_snapshot} IS NULL) \
+           AND {row_id} IN ({row_ids_sql})"
     )
 }
 

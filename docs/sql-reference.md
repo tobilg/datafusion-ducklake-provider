@@ -65,7 +65,46 @@ Supported options:
 | `DATA_INLINING_ROW_LIMIT` | Connection-local inlining threshold override. |
 | `WRITE_DELETION_VECTORS` | Connection-local delete-vector write option. |
 | `META_*` | Connection-local metadata option override. |
-| `AUTOMATIC_MIGRATION`, `ENCRYPTED`, `BACKEND` | Parsed for compatibility. Migration and encryption support are still limited where the underlying behavior is not implemented. |
+| `DUCKLAKE_VERSION` | DuckLake format version, `'1.0'` or `'1.1'`. Sets the version of a newly created catalog, or the version an existing catalog must have. See [Catalog format versions](#catalog-format-versions). |
+| `AUTOMATIC_MIGRATION` | Migrates an existing `1.0` catalog to `1.1` (or to `DUCKLAKE_VERSION`) while attaching. |
+| `ENCRYPTED`, `BACKEND` | Parsed for compatibility. Encryption support is still limited where the underlying behavior is not implemented. |
+
+### Catalog format versions
+
+The provider reads and writes DuckLake `1.0` and `1.1` catalogs. The version
+is stored in the catalog, and every attach uses the catalog at that version
+unless told otherwise:
+
+| Situation | Result |
+|---|---|
+| New catalog | Created at `DUCKLAKE_VERSION`, else `ducklake.default_version`, else `1.1`. |
+| Existing catalog, no options | Used at its own version. A `1.0` catalog stays `1.0`. |
+| Existing `1.0` catalog with `AUTOMATIC_MIGRATION true` | Migrated to `1.1`, unless `DUCKLAKE_VERSION '1.0'` pins it. |
+| Existing `1.0` catalog with `DUCKLAKE_VERSION '1.1'` only | Rejected with a version mismatch error that names `AUTOMATIC_MIGRATION`. |
+| Existing `1.1` catalog with `DUCKLAKE_VERSION '1.0'` | Rejected: a catalog cannot be downgraded. |
+| Catalog older than `1.0` | Rejected. Migrate it to `1.0` with the DuckDB `ducklake` extension first. |
+
+```sql
+ATTACH 'ducklake:sqlite:metadata.sqlite' AS lake (AUTOMATIC_MIGRATION true);
+ATTACH 'ducklake:sqlite:new.sqlite' AS pinned (DATA_PATH 'data/', DUCKLAKE_VERSION '1.0');
+```
+
+The migration runs in one metadata transaction and does not create a
+snapshot. It adds the `1.1` metadata columns and the
+`ducklake_view_column_tag` table, renames the system columns of inlined data
+tables to `_ducklake_row_id`, `_ducklake_begin_snapshot` and
+`_ducklake_end_snapshot`, and clears file and table statistics bounds that
+`1.0` writers could record imprecisely for `FLOAT`, `TIMESTAMP` and
+`TIMESTAMPTZ` columns of added files. It stops without changing anything if a
+table with inlined data has a column named like one of the renamed system
+columns; rename that column and flush the inlined data first. Clients that
+only support `1.0` can no longer open a migrated catalog.
+
+In a `1.1` catalog, top-level column names that start with `_ducklake_`
+(compared case-insensitively) are reserved, so `CREATE TABLE`,
+`ADD COLUMN` and `RENAME COLUMN` reject them. In a `1.0` catalog only
+`row_id`, `begin_snapshot` and `end_snapshot` are refused, and only for
+inlined writes.
 
 Creation support today:
 
@@ -106,6 +145,7 @@ Supported settings:
 | `ducklake.target_file_size` | unset | Session override for append and compaction target file size. When unset, scoped DuckLake metadata `target_file_size` is used; if that is also unset, the provider falls back to 512 MiB. |
 | `ducklake.max_retry_count` | `10` | Maximum retry count for retryable DuckLake write conflicts. |
 | `ducklake.default_data_inlining_row_limit` | `10` | Session fallback for append-time data inlining when no scoped DuckLake `data_inlining_row_limit` metadata option exists. This is the DataFusion spelling of DuckDB's `ducklake_default_data_inlining_row_limit`. |
+| `ducklake.default_version` | unset | DuckLake format version, `'1.0'` or `'1.1'`, for catalogs created by `ATTACH` without `DUCKLAKE_VERSION`. When unset, new catalogs use the latest supported version. Existing catalogs keep their version. This is the DataFusion spelling of DuckDB's `ducklake_default_version`. |
 | `ducklake.contain_paths` | `false` | Reject resolved read/write/maintenance paths that escape the catalog `data_path`. The default trusts the catalog, matching the reference DuckLake behavior. |
 
 DataFusion dotted spelling:
@@ -122,9 +162,11 @@ DuckDB-compatible aliases through `ducklake_sql`:
 SET ducklake_target_file_size = '128MB';
 SET ducklake_max_retry_count = 20;
 SET ducklake_default_data_inlining_row_limit = 0;
+SET ducklake_default_version = '1.0';
 RESET ducklake_target_file_size;
 RESET ducklake_max_retry_count;
 RESET ducklake_default_data_inlining_row_limit;
+RESET ducklake_default_version;
 ```
 
 Size values accept plain byte counts and common binary/decimal suffixes accepted
@@ -157,7 +199,9 @@ persisted catalog `data_path` unless `OVERRIDE_DATA_PATH true` is supplied.
 | `CREATE_IF_NOT_EXISTS` | `true` unless `READ_ONLY` is specified. |
 | `READ_ONLY` | `false`; any snapshot-pinned attach is registered read-only. |
 | `OVERRIDE_DATA_PATH` | `false`. |
-| `AUTOMATIC_MIGRATION` | `false`; version mismatches fail unless explicitly requested, and automatic migration is not implemented yet. |
+| `DUCKLAKE_VERSION` for a new catalog | `ducklake.default_version` if set, otherwise `1.1`. |
+| `DUCKLAKE_VERSION` for an existing catalog | The catalog's own version; nothing is migrated. |
+| `AUTOMATIC_MIGRATION` | `false`; attaching a `1.0` catalog with `DUCKLAKE_VERSION '1.1'` fails unless it is set. |
 | `ENCRYPTED` on new catalogs | `false` unless `ENCRYPTED true` is supplied. Encrypted data-file reads/writes are not currently supported. |
 | SQLite `BUSY_TIMEOUT` | 5000 ms. |
 | Quack port | 9494 when the URI omits a port. |

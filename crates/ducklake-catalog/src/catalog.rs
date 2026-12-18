@@ -1036,6 +1036,13 @@ pub struct CatalogMetadata {
     pub raw: Vec<MetadataKv>,
 }
 
+impl CatalogMetadata {
+    /// The catalog's format version, or an error if it is not supported.
+    pub fn format_version(&self) -> Result<crate::DuckLakeVersion, crate::CatalogError> {
+        crate::DuckLakeVersion::parse(&self.version)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct MetadataKv {
     pub key: String,

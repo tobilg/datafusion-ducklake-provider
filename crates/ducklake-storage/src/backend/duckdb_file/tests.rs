@@ -1420,6 +1420,8 @@ fn reads_extended_duckdb_inlined_scalar_types() {
     let conn = Connection::open(&catalog_path).unwrap();
     conn.execute_batch(
         r#"
+            CREATE TABLE ducklake_metadata(key VARCHAR, value VARCHAR, scope VARCHAR, scope_id BIGINT);
+            INSERT INTO ducklake_metadata VALUES ('version', '1.0', NULL, NULL);
             CREATE TABLE ducklake_inlined_data_1_1(
                 begin_snapshot BIGINT,
                 end_snapshot BIGINT,
@@ -1585,6 +1587,8 @@ fn reads_native_nested_duckdb_inlined_temporal_values() {
     let conn = Connection::open(&catalog_path).unwrap();
     conn.execute_batch(
         r#"
+            CREATE TABLE ducklake_metadata(key VARCHAR, value VARCHAR, scope VARCHAR, scope_id BIGINT);
+            INSERT INTO ducklake_metadata VALUES ('version', '1.0', NULL, NULL);
             CREATE TABLE ducklake_inlined_data_1_1(
                 begin_snapshot BIGINT,
                 end_snapshot BIGINT,
@@ -1831,6 +1835,8 @@ fn duckdb_file_create_drop_table_commits_ducklake_metadata() {
     let conn = Connection::open(&catalog_path).unwrap();
     conn.execute_batch(
             r#"
+            CREATE TABLE ducklake_metadata(key VARCHAR, value VARCHAR, scope VARCHAR, scope_id BIGINT);
+            INSERT INTO ducklake_metadata VALUES ('version', '1.0', NULL, NULL);
             CREATE TABLE ducklake_snapshot(snapshot_id BIGINT PRIMARY KEY, snapshot_time TIMESTAMPTZ, schema_version BIGINT, next_catalog_id BIGINT, next_file_id BIGINT);
             CREATE TABLE ducklake_snapshot_changes(snapshot_id BIGINT PRIMARY KEY, changes_made VARCHAR, author VARCHAR, commit_message VARCHAR, commit_extra_info VARCHAR);
             CREATE TABLE ducklake_schema(schema_id BIGINT PRIMARY KEY, schema_uuid UUID, begin_snapshot BIGINT, end_snapshot BIGINT, schema_name VARCHAR, path VARCHAR, path_is_relative BOOLEAN);
@@ -2046,6 +2052,8 @@ fn duckdb_file_create_drop_schema_commits_ducklake_metadata() {
     let conn = Connection::open(&catalog_path).unwrap();
     conn.execute_batch(
             r#"
+            CREATE TABLE ducklake_metadata(key VARCHAR, value VARCHAR, scope VARCHAR, scope_id BIGINT);
+            INSERT INTO ducklake_metadata VALUES ('version', '1.0', NULL, NULL);
             CREATE TABLE ducklake_snapshot(snapshot_id BIGINT PRIMARY KEY, snapshot_time TIMESTAMPTZ, schema_version BIGINT, next_catalog_id BIGINT, next_file_id BIGINT);
             CREATE TABLE ducklake_snapshot_changes(snapshot_id BIGINT PRIMARY KEY, changes_made VARCHAR, author VARCHAR, commit_message VARCHAR, commit_extra_info VARCHAR);
             CREATE TABLE ducklake_schema(schema_id BIGINT PRIMARY KEY, schema_uuid UUID, begin_snapshot BIGINT, end_snapshot BIGINT, schema_name VARCHAR, path VARCHAR, path_is_relative BOOLEAN);
@@ -2924,6 +2932,8 @@ fn duckdb_file_write_commits_update_catalog_metadata() {
     let conn = Connection::open(&catalog_path).unwrap();
     conn.execute_batch(
             r#"
+            CREATE TABLE ducklake_metadata(key VARCHAR, value VARCHAR, scope VARCHAR, scope_id BIGINT);
+            INSERT INTO ducklake_metadata VALUES ('version', '1.0', NULL, NULL);
             CREATE TABLE ducklake_snapshot(snapshot_id BIGINT PRIMARY KEY, snapshot_time TIMESTAMPTZ, schema_version BIGINT, next_catalog_id BIGINT, next_file_id BIGINT);
             CREATE TABLE ducklake_snapshot_changes(snapshot_id BIGINT PRIMARY KEY, changes_made VARCHAR, author VARCHAR, commit_message VARCHAR, commit_extra_info VARCHAR);
             CREATE TABLE ducklake_data_file(data_file_id BIGINT PRIMARY KEY, table_id BIGINT, begin_snapshot BIGINT, end_snapshot BIGINT, file_order BIGINT, path VARCHAR, path_is_relative BOOLEAN, file_format VARCHAR, record_count BIGINT, file_size_bytes BIGINT, footer_size BIGINT, row_id_start BIGINT, partition_id BIGINT, encryption_key VARCHAR, mapping_id BIGINT, partial_max BIGINT);
@@ -3218,6 +3228,8 @@ fn duckdb_file_table_changes_flush_inlined_data_rows() {
     let conn = Connection::open(&catalog_path).unwrap();
     conn.execute_batch(
             r#"
+            CREATE TABLE ducklake_metadata(key VARCHAR, value VARCHAR, scope VARCHAR, scope_id BIGINT);
+            INSERT INTO ducklake_metadata VALUES ('version', '1.0', NULL, NULL);
             CREATE TABLE ducklake_snapshot(snapshot_id BIGINT PRIMARY KEY, snapshot_time TIMESTAMPTZ, schema_version BIGINT, next_catalog_id BIGINT, next_file_id BIGINT);
             CREATE TABLE ducklake_snapshot_changes(snapshot_id BIGINT PRIMARY KEY, changes_made VARCHAR, author VARCHAR, commit_message VARCHAR, commit_extra_info VARCHAR);
             CREATE TABLE ducklake_data_file(data_file_id BIGINT PRIMARY KEY, table_id BIGINT, begin_snapshot BIGINT, end_snapshot BIGINT, file_order BIGINT, path VARCHAR, path_is_relative BOOLEAN, file_format VARCHAR, record_count BIGINT, file_size_bytes BIGINT, footer_size BIGINT, row_id_start BIGINT, partition_id BIGINT, encryption_key VARCHAR, mapping_id BIGINT, partial_max BIGINT);
@@ -3471,6 +3483,8 @@ fn duckdb_file_inlined_append_writes_reference_scalar_types() {
     let conn = Connection::open(&catalog_path).unwrap();
     conn.execute_batch(
             r#"
+            CREATE TABLE ducklake_metadata(key VARCHAR, value VARCHAR, scope VARCHAR, scope_id BIGINT);
+            INSERT INTO ducklake_metadata VALUES ('version', '1.0', NULL, NULL);
             CREATE TABLE ducklake_snapshot(snapshot_id BIGINT PRIMARY KEY, snapshot_time TIMESTAMPTZ, schema_version BIGINT, next_catalog_id BIGINT, next_file_id BIGINT);
             CREATE TABLE ducklake_snapshot_changes(snapshot_id BIGINT PRIMARY KEY, changes_made VARCHAR, author VARCHAR, commit_message VARCHAR, commit_extra_info VARCHAR);
             CREATE TABLE ducklake_data_file(data_file_id BIGINT PRIMARY KEY, table_id BIGINT, begin_snapshot BIGINT, end_snapshot BIGINT, file_order BIGINT, path VARCHAR, path_is_relative BOOLEAN, file_format VARCHAR, record_count BIGINT, file_size_bytes BIGINT, footer_size BIGINT, row_id_start BIGINT, partition_id BIGINT, encryption_key VARCHAR, mapping_id BIGINT, partial_max BIGINT);
@@ -3959,6 +3973,8 @@ fn duckdb_file_truncate_table_closes_active_files_without_allocating_file_ids() 
     let conn = Connection::open(&catalog_path).unwrap();
     conn.execute_batch(
             r#"
+            CREATE TABLE ducklake_metadata(key VARCHAR, value VARCHAR, scope VARCHAR, scope_id BIGINT);
+            INSERT INTO ducklake_metadata VALUES ('version', '1.0', NULL, NULL);
             CREATE TABLE ducklake_snapshot(snapshot_id BIGINT PRIMARY KEY, snapshot_time TIMESTAMPTZ, schema_version BIGINT, next_catalog_id BIGINT, next_file_id BIGINT);
             CREATE TABLE ducklake_snapshot_changes(snapshot_id BIGINT PRIMARY KEY, changes_made VARCHAR, author VARCHAR, commit_message VARCHAR, commit_extra_info VARCHAR);
             CREATE TABLE ducklake_data_file(data_file_id BIGINT PRIMARY KEY, table_id BIGINT, begin_snapshot BIGINT, end_snapshot BIGINT, file_order BIGINT, path VARCHAR, path_is_relative BOOLEAN, file_format VARCHAR, record_count BIGINT, file_size_bytes BIGINT, footer_size BIGINT, row_id_start BIGINT, partition_id BIGINT, encryption_key VARCHAR, mapping_id BIGINT, partial_max BIGINT);

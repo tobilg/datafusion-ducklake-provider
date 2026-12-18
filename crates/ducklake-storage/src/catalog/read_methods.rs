@@ -154,7 +154,14 @@ macro_rules! impl_embedded_inlined_data_reader {
             let projection =
                 $crate::inlined_values::inlined_read_projection(schema, |$field| $projection)?;
             let table = $crate::embedded_reads::quote_identifier(table_name);
-            let sql = $crate::inlined_values::read_inlined_data_sql(&table, &projection, "?1");
+            let columns =
+                $crate::inlined_values::inlined_system_columns_from_rows(run_catalog_query(
+                    conn,
+                    &$crate::catalog_queries::global_metadata_value("version"),
+                    $crate::catalog_queries::opt_string_value,
+                )?)?;
+            let sql =
+                $crate::inlined_values::read_inlined_data_sql(columns, &table, &projection, "?1");
 
             $crate::inlined_values::read_inlined_record_batches(schema, $dialect, |columns| {
                 let mut stmt = conn.prepare(&sql).map_err(sql_err)?;
@@ -181,7 +188,14 @@ macro_rules! impl_embedded_inlined_data_reader {
             let projection =
                 $crate::inlined_values::inlined_read_projection(schema, |$field| $projection)?;
             let table = $crate::embedded_reads::quote_identifier(table_name);
+            let columns =
+                $crate::inlined_values::inlined_system_columns_from_rows(run_catalog_query(
+                    conn,
+                    &$crate::catalog_queries::global_metadata_value("version"),
+                    $crate::catalog_queries::opt_string_value,
+                )?)?;
             let sql = $crate::inlined_values::read_inlined_data_with_metadata_sql(
+                columns,
                 &table,
                 &projection,
                 "?1",

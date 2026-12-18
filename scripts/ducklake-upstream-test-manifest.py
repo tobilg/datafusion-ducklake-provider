@@ -190,15 +190,7 @@ FILE_LANE_OVERRIDES = {
     "types/variant.test": "unsupported_or_fail_closed",
 }
 
-KNOWN_PROVIDER_READ_BLOCKERS = {
-    "data_inlining/inlining_reserved_column_names.test": {
-        "blocker": "requires DuckLake 1.1 catalogs",
-        "notes": (
-            "Upstream now creates legacy reserved column names with inlining enabled, "
-            "which needs the DuckLake 1.1 _ducklake_-prefixed inlined system columns."
-        ),
-    },
-}
+KNOWN_PROVIDER_READ_BLOCKERS = {}
 
 KNOWN_TRANSACTION_LOCAL_BLOCKERS = {}
 
@@ -1202,6 +1194,10 @@ EXECUTABLE_PROVIDER_READ_CASES = {
     "data_inlining/inlining_enabled_after_create.test": {
         "query_blocks": 3,
         "notes": "aggregate reads after enabling inlining on an existing table through a non-ducklake catalog alias; metadata assertions skipped",
+    },
+    "data_inlining/inlining_reserved_column_names.test": {
+        "query_blocks": 3,
+        "notes": "tables whose columns use the legacy inlining names stay readable in DuckLake 1.1 catalogs, where the inlined system columns are prefixed",
     },
     "data_inlining/superseded_inlined_table_flush_drop.test": {
         "query_blocks": 1,
@@ -3342,6 +3338,10 @@ DUCKDB_FILE_PROVIDER_READ_CASES = {
     "data_inlining/inlining_enabled_after_create.test": {
         "query_blocks": 3,
         "notes": "DuckDB-file metadata catalog provider aggregate reads after enabling inlining on an existing table",
+    },
+    "data_inlining/inlining_reserved_column_names.test": {
+        "query_blocks": 3,
+        "notes": "DuckDB-file metadata catalog provider reads for tables whose columns use the legacy inlining names in DuckLake 1.1 catalogs",
     },
     "data_inlining/superseded_inlined_table_flush_drop.test": {
         "query_blocks": 1,

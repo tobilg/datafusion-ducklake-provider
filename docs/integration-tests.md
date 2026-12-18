@@ -94,7 +94,7 @@ or disabled with `DUCKLAKE_UPSTREAM_TEST_EXACT_LANE_COUNTS`; use a comma-separat
 `LANE=COUNT` list.
 
 The gate also asserts the currently executable subsets. The SQLite-backed
-provider-read subset defaults to exactly 607 provider-readable query blocks and
+provider-read subset defaults to exactly 610 provider-readable query blocks and
 can be adjusted with `DUCKLAKE_UPSTREAM_TEST_MIN_EXECUTABLE_PROVIDER_READ_BLOCKS`
 or `DUCKLAKE_UPSTREAM_TEST_EXACT_EXECUTABLE_PROVIDER_READ_BLOCKS`. The
 catalog-provider view/time-travel subset defaults to exactly 47 query blocks and can be
@@ -108,7 +108,7 @@ live-backend oracle subset defaults to exactly 2 executable compatibility
 assertions and can be adjusted with
 `DUCKLAKE_UPSTREAM_TEST_MIN_LIVE_BACKEND_ASSERTIONS` or
 `DUCKLAKE_UPSTREAM_TEST_EXACT_LIVE_BACKEND_ASSERTIONS`. The
-DuckDB-file provider-read subset defaults to exactly 548 query blocks and can be
+DuckDB-file provider-read subset defaults to exactly 551 query blocks and can be
 adjusted with `DUCKLAKE_UPSTREAM_TEST_MIN_DUCKDB_FILE_PROVIDER_READ_BLOCKS` or
 `DUCKLAKE_UPSTREAM_TEST_EXACT_DUCKDB_FILE_PROVIDER_READ_BLOCKS`. The
 fail-closed subset defaults to exactly 23 assertions and can be adjusted with

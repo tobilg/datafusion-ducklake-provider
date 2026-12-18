@@ -6,6 +6,20 @@ The Rust crates follow semantic versioning. The project is licensed under MIT.
 
 ## 0.3.0 - 2026-12-18
 
+- Added DuckLake `1.1` catalog support next to `1.0`. New catalogs are created
+  at `1.1` unless the `DUCKLAKE_VERSION` attach option or the
+  `ducklake.default_version` session setting (`SET ducklake_default_version`)
+  selects `1.0`. Existing catalogs keep their version.
+- `ATTACH ... (AUTOMATIC_MIGRATION true)` now migrates a `1.0` catalog to
+  `1.1` on the SQLite, DuckDB-file, Postgres and Quack backends. Attaching
+  with a `DUCKLAKE_VERSION` older than the catalog, or newer without
+  `AUTOMATIC_MIGRATION`, is rejected.
+- In `1.1` catalogs, top-level column names starting with `_ducklake_` are
+  reserved, and inlined data tables use the `_ducklake_row_id`,
+  `_ducklake_begin_snapshot` and `_ducklake_end_snapshot` system columns.
+- `ducklake_catalog::SUPPORTED_VERSION` is replaced by `DuckLakeVersion`, and
+  `DuckLakeCatalogInitOptions` gains `ducklake_version` and
+  `default_new_catalog_version`.
 - Updated DataFusion and its companion crates to `56.0.0`, Arrow and Parquet
   to `60.2.0`, `object_store` to `0.14.3`, `sqlparser` to `0.63.0`, the
   bundled `duckdb` crate to `1.20001.0` (DuckDB `2.0.1`), `rusqlite` to

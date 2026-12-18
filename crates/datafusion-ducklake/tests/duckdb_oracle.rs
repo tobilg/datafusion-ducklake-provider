@@ -57,8 +57,8 @@ use datafusion_ducklake_provider::{
     rewrite_data_files_for_catalog, rewrite_data_files_with_options,
 };
 use ducklake_catalog::{
-    CatalogMetadata, DataFileId, MetadataKv, SUPPORTED_VERSION, SchemaEntry, SchemaId, SnapshotId,
-    SnapshotSelector, TableEntry, TableId, Validity, resolve_path,
+    CatalogMetadata, DataFileId, MetadataKv, SchemaEntry, SchemaId, SnapshotId, SnapshotSelector,
+    TableEntry, TableId, Validity, resolve_path,
 };
 use ducklake_storage::{
     CatalogBackend, CleanupOldFilesOptions, ExpireSnapshotsOptions, catalog_database_size_bytes,
@@ -98,7 +98,7 @@ async fn duckdb_created_sqlite_catalog_version_matches_supported_version() {
         .await
         .expect("DuckDB-created SQLite DuckLake metadata should be readable");
 
-    assert_eq!(metadata.version, SUPPORTED_VERSION);
+    assert_eq!(metadata.version, duckdb_oracle_format_version());
 }
 
 #[tokio::test]
@@ -1146,11 +1146,14 @@ async fn upstream_inlining_enabled_after_create_read_queries_match_datafusion() 
 }
 
 #[tokio::test]
-#[ignore = "upstream file requires DuckLake 1.1 catalogs"]
 async fn upstream_inlining_reserved_column_names_read_queries_match_datafusion() {
+    if duckdb_oracle_format_version() == "1.0" {
+        eprintln!("skipping: the upstream file needs a DuckLake 1.1 catalog");
+        return;
+    }
     assert_upstream_provider_read_oracle(
         "external-projects/ducklake/test/sql/data_inlining/inlining_reserved_column_names.test",
-        7,
+        3,
     )
     .await;
 }
@@ -6223,11 +6226,21 @@ fn oracle_required() -> bool {
 /// prints a prominent banner so a skipped run is never mistaken for a pass.
 /// DuckLake format version DuckDB uses for catalogs it creates as oracle fixtures.
 ///
-/// DuckDB 2.0 creates DuckLake 1.1 catalogs by default. Set
-/// `DUCKLAKE_ORACLE_FORMAT_VERSION` (for example `1.1`) to run the oracles
-/// against another catalog format version.
+/// Defaults to DuckLake 1.1, which DuckDB 2.0 also creates by default. Set
+/// `DUCKLAKE_ORACLE_FORMAT_VERSION=1.0` to run the oracles against 1.0
+/// catalogs instead.
 fn duckdb_oracle_format_version() -> String {
-    std::env::var("DUCKLAKE_ORACLE_FORMAT_VERSION").unwrap_or_else(|_| "1.0".to_string())
+    std::env::var("DUCKLAKE_ORACLE_FORMAT_VERSION").unwrap_or_else(|_| "1.1".to_string())
+}
+
+/// Name of an inlined data table system column (`row_id`, `begin_snapshot`,
+/// `end_snapshot`) in the catalog format the oracle fixtures use.
+fn inlined_system_column(name: &str) -> String {
+    if duckdb_oracle_format_version() == "1.0" {
+        name.to_string()
+    } else {
+        format!("_ducklake_{name}")
+    }
 }
 
 /// Base DuckDB CLI command for oracle SQL: CSV output without headers, no init
@@ -15123,8 +15136,14 @@ async fn deletion_from_file_and_inserted_inlining_rows(
 
     let delete_summary_query = "SELECT table_id, begin_snapshot, end_snapshot, delete_count, partial_max \
          FROM __ducklake_metadata_lake.ducklake_delete_file ORDER BY begin_snapshot";
-    let inlined_data_query = "SELECT row_id, begin_snapshot, end_snapshot, a \
-         FROM __ducklake_metadata_lake.ducklake_inlined_data_1_1 ORDER BY ALL";
+    let inlined_data_query = format!(
+        "SELECT {}, {}, {}, a \
+         FROM __ducklake_metadata_lake.ducklake_inlined_data_1_1 ORDER BY ALL",
+        inlined_system_column("row_id"),
+        inlined_system_column("begin_snapshot"),
+        inlined_system_column("end_snapshot"),
+    );
+    let inlined_data_query = inlined_data_query.as_str();
     let inlined_delete_query = "SELECT file_id, row_id, begin_snapshot \
          FROM __ducklake_metadata_lake.ducklake_inlined_delete_1 ORDER BY row_id";
 
@@ -18306,7 +18325,10 @@ fn sqlite_inlined_flush_rows(catalog_path: &std::path::Path, table_name: &str) -
     );
     let rows_flushed: i64 = conn
         .query_row(
-            &format!("SELECT COUNT(*) FROM {physical_table} WHERE end_snapshot IS NULL"),
+            &format!(
+                "SELECT COUNT(*) FROM {physical_table} WHERE {} IS NULL",
+                inlined_system_column("end_snapshot")
+            ),
             [],
             |row| row.get(0),
         )
@@ -18330,7 +18352,10 @@ fn sqlite_active_inlined_rows(catalog_path: &std::path::Path, table_name: &str) 
         .unwrap();
     assert_safe_identifier(&physical_table);
     conn.query_row(
-        &format!("SELECT COUNT(*) FROM {physical_table} WHERE end_snapshot IS NULL"),
+        &format!(
+            "SELECT COUNT(*) FROM {physical_table} WHERE {} IS NULL",
+            inlined_system_column("end_snapshot")
+        ),
         [],
         |row| row.get(0),
     )
@@ -18690,12 +18715,14 @@ fn sqlite_inlined_table_truncate_counts(catalog_path: &std::path::Path) -> (i64,
         )
         .unwrap();
     let active_sql = format!(
-        "SELECT COUNT(*) FROM \"{}\" WHERE end_snapshot IS NULL",
-        table_name.replace('"', "\"\"")
+        "SELECT COUNT(*) FROM \"{}\" WHERE {} IS NULL",
+        table_name.replace('"', "\"\""),
+        inlined_system_column("end_snapshot")
     );
     let closed_sql = format!(
-        "SELECT COUNT(*) FROM \"{}\" WHERE end_snapshot = ?1",
-        table_name.replace('"', "\"\"")
+        "SELECT COUNT(*) FROM \"{}\" WHERE {} = ?1",
+        table_name.replace('"', "\"\""),
+        inlined_system_column("end_snapshot")
     );
     let active_inlined_rows: i64 = conn
         .query_row(active_sql.as_str(), [], |row| row.get(0))

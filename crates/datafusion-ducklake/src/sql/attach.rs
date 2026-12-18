@@ -55,6 +55,7 @@ struct DuckLakeAttachOptions {
     data_path: Option<String>,
     override_data_path: bool,
     automatic_migration: bool,
+    ducklake_version: Option<ducklake_catalog::DuckLakeVersion>,
     encrypted: Option<bool>,
     metadata_schema: Option<String>,
     metadata_catalog: Option<String>,
@@ -142,6 +143,8 @@ async fn attach_ducklake_catalog(
             .create_if_not_exists
             .unwrap_or(!attach.options.read_only),
         automatic_migration: attach.options.automatic_migration,
+        ducklake_version: attach.options.ducklake_version,
+        default_new_catalog_version: crate::config::ducklake_session_default_version(ctx)?,
         override_data_path: attach.options.override_data_path,
         encrypted: attach.options.encrypted,
         metadata_options: attach.options.metadata_options.clone(),
@@ -846,6 +849,12 @@ fn apply_attach_option(
             options.create_if_not_exists = Some(parse_attach_bool(&value, name)?)
         }
         "automatic_migration" => options.automatic_migration = parse_attach_bool(&value, name)?,
+        "ducklake_version" => {
+            options.ducklake_version = Some(crate::config::parse_ducklake_version(
+                &value,
+                "ATTACH option DUCKLAKE_VERSION",
+            )?)
+        }
         "encrypted" => options.encrypted = Some(parse_attach_bool(&value, name)?),
         "metadata_schema" => options.metadata_schema = Some(value),
         "metadata_catalog" => options.metadata_catalog = Some(value),

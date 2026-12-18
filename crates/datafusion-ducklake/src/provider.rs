@@ -1032,6 +1032,11 @@ where
             "DuckLake column {new_column_name:?} already exists"
         )));
     }
+    if old_column_path.len() == 1 {
+        let metadata = backend.metadata().await.map_err(to_df_err)?;
+        ducklake_storage::validate_top_level_column_names(&metadata, [new_column_name])
+            .map_err(to_df_err)?;
+    }
     let snapshot = backend
         .commit_rename_column(RenameColumnCommit {
             table_id: plan.table.table_id,
@@ -1217,6 +1222,9 @@ where
             .max()
             .unwrap_or(0)
             + 1;
+        let metadata = backend.metadata().await.map_err(to_df_err)?;
+        ducklake_storage::validate_top_level_column_names(&metadata, [column_name.as_str()])
+            .map_err(to_df_err)?;
         (None, column_order)
     } else {
         let parent_path = &spec.column_path[..spec.column_path.len() - 1];

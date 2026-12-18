@@ -12,7 +12,7 @@ use crate::{
 };
 use arrow::array::Int32Array;
 use ducklake_catalog::{
-    CatalogError, DeleteFileId, DuckLakeType, SUPPORTED_VERSION, SnapshotSelector, TableSchema,
+    CatalogError, DeleteFileId, DuckLakeType, DuckLakeVersion, SnapshotSelector, TableSchema,
 };
 use std::collections::HashMap;
 
@@ -212,6 +212,8 @@ fn sqlite_create_drop_schema_commits_ducklake_metadata() {
     let conn = Connection::open(temp.path()).unwrap();
     conn.execute_batch(
             r#"
+            CREATE TABLE ducklake_metadata(key VARCHAR, value VARCHAR, scope VARCHAR, scope_id BIGINT);
+            INSERT INTO ducklake_metadata VALUES ('version', '1.0', NULL, NULL);
             CREATE TABLE ducklake_snapshot(snapshot_id BIGINT PRIMARY KEY, snapshot_time TIMESTAMPTZ, schema_version BIGINT, next_catalog_id BIGINT, next_file_id BIGINT);
             CREATE TABLE ducklake_snapshot_changes(snapshot_id BIGINT PRIMARY KEY, changes_made VARCHAR, author VARCHAR, commit_message VARCHAR, commit_extra_info VARCHAR);
             CREATE TABLE ducklake_schema(schema_id BIGINT PRIMARY KEY, schema_uuid UUID, begin_snapshot BIGINT, end_snapshot BIGINT, schema_name VARCHAR, path VARCHAR, path_is_relative BOOLEAN);
@@ -422,6 +424,8 @@ fn sqlite_create_drop_table_commits_ducklake_metadata() {
     let conn = Connection::open(temp.path()).unwrap();
     conn.execute_batch(
             r#"
+            CREATE TABLE ducklake_metadata(key VARCHAR, value VARCHAR, scope VARCHAR, scope_id BIGINT);
+            INSERT INTO ducklake_metadata VALUES ('version', '1.0', NULL, NULL);
             CREATE TABLE ducklake_snapshot(snapshot_id BIGINT PRIMARY KEY, snapshot_time TIMESTAMPTZ, schema_version BIGINT, next_catalog_id BIGINT, next_file_id BIGINT);
             CREATE TABLE ducklake_snapshot_changes(snapshot_id BIGINT PRIMARY KEY, changes_made VARCHAR, author VARCHAR, commit_message VARCHAR, commit_extra_info VARCHAR);
             CREATE TABLE ducklake_schema(schema_id BIGINT PRIMARY KEY, schema_uuid UUID, begin_snapshot BIGINT, end_snapshot BIGINT, schema_name VARCHAR, path VARCHAR, path_is_relative BOOLEAN);
@@ -2561,6 +2565,8 @@ fn reads_extended_sqlite_inlined_scalar_types() {
     let conn = Connection::open(temp.path()).unwrap();
     conn.execute_batch(
         r#"
+            CREATE TABLE ducklake_metadata(key VARCHAR, value VARCHAR, scope VARCHAR, scope_id BIGINT);
+            INSERT INTO ducklake_metadata VALUES ('version', '1.0', NULL, NULL);
             CREATE TABLE ducklake_inlined_data_1_1(
                 begin_snapshot BIGINT,
                 end_snapshot BIGINT,
@@ -2955,6 +2961,8 @@ fn sqlite_truncate_table_closes_active_files_without_allocating_file_ids() {
     let conn = Connection::open(temp.path()).unwrap();
     conn.execute_batch(
             r#"
+            CREATE TABLE ducklake_metadata(key VARCHAR, value VARCHAR, scope VARCHAR, scope_id BIGINT);
+            INSERT INTO ducklake_metadata VALUES ('version', '1.0', NULL, NULL);
             CREATE TABLE ducklake_snapshot(snapshot_id BIGINT PRIMARY KEY, snapshot_time TIMESTAMPTZ, schema_version BIGINT, next_catalog_id BIGINT, next_file_id BIGINT);
             CREATE TABLE ducklake_snapshot_changes(snapshot_id BIGINT PRIMARY KEY, changes_made VARCHAR, author VARCHAR, commit_message VARCHAR, commit_extra_info VARCHAR);
             CREATE TABLE ducklake_data_file(data_file_id BIGINT PRIMARY KEY, table_id BIGINT, begin_snapshot BIGINT, end_snapshot BIGINT, file_order BIGINT, path VARCHAR, path_is_relative BOOLEAN, file_format VARCHAR, record_count BIGINT, file_size_bytes BIGINT, footer_size BIGINT, row_id_start BIGINT, partition_id BIGINT, encryption_key VARCHAR, mapping_id BIGINT, partial_max BIGINT);
@@ -3403,6 +3411,8 @@ fn sqlite_inlined_append_updates_table_column_stats() {
     let conn = Connection::open(temp.path()).unwrap();
     conn.execute_batch(
         r#"
+            CREATE TABLE ducklake_metadata(key VARCHAR, value VARCHAR, scope VARCHAR, scope_id BIGINT);
+            INSERT INTO ducklake_metadata VALUES ('version', '1.0', NULL, NULL);
             CREATE TABLE ducklake_snapshot(snapshot_id BIGINT PRIMARY KEY, snapshot_time TIMESTAMPTZ, schema_version BIGINT, next_catalog_id BIGINT, next_file_id BIGINT);
             CREATE TABLE ducklake_snapshot_changes(snapshot_id BIGINT PRIMARY KEY, changes_made VARCHAR, author VARCHAR, commit_message VARCHAR, commit_extra_info VARCHAR);
             CREATE TABLE ducklake_data_file(data_file_id BIGINT PRIMARY KEY, table_id BIGINT, begin_snapshot BIGINT, end_snapshot BIGINT, file_order BIGINT, path VARCHAR, path_is_relative BOOLEAN, file_format VARCHAR, record_count BIGINT, file_size_bytes BIGINT, footer_size BIGINT, row_id_start BIGINT, partition_id BIGINT, encryption_key VARCHAR, mapping_id BIGINT, partial_max BIGINT);
@@ -3485,6 +3495,8 @@ fn sqlite_inlined_append_writes_reference_scalar_types() {
     let conn = Connection::open(temp.path()).unwrap();
     conn.execute_batch(
             r#"
+            CREATE TABLE ducklake_metadata(key VARCHAR, value VARCHAR, scope VARCHAR, scope_id BIGINT);
+            INSERT INTO ducklake_metadata VALUES ('version', '1.0', NULL, NULL);
             CREATE TABLE ducklake_snapshot(snapshot_id BIGINT PRIMARY KEY, snapshot_time TIMESTAMPTZ, schema_version BIGINT, next_catalog_id BIGINT, next_file_id BIGINT);
             CREATE TABLE ducklake_snapshot_changes(snapshot_id BIGINT PRIMARY KEY, changes_made VARCHAR, author VARCHAR, commit_message VARCHAR, commit_extra_info VARCHAR);
             CREATE TABLE ducklake_data_file(data_file_id BIGINT PRIMARY KEY, table_id BIGINT, begin_snapshot BIGINT, end_snapshot BIGINT, file_order BIGINT, path VARCHAR, path_is_relative BOOLEAN, file_format VARCHAR, record_count BIGINT, file_size_bytes BIGINT, footer_size BIGINT, row_id_start BIGINT, partition_id BIGINT, encryption_key VARCHAR, mapping_id BIGINT, partial_max BIGINT);
@@ -4020,7 +4032,7 @@ fn assert_unsupported_version<T>(result: Result<T>) {
     match result {
         Err(StorageError::Catalog(CatalogError::UnsupportedVersion { found, supported })) => {
             assert_eq!(found, "2.0");
-            assert_eq!(supported, SUPPORTED_VERSION);
+            assert_eq!(supported, DuckLakeVersion::supported_list());
         }
         Err(other) => panic!("expected unsupported version error, got {other:?}"),
         Ok(_) => panic!("expected unsupported version error, got success"),

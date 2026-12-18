@@ -62,6 +62,9 @@ use parquet::arrow::{ArrowWriter, arrow_reader::ParquetRecordBatchReaderBuilder}
 use roaring::RoaringBitmap;
 use rusqlite::{Connection, params};
 use tempfile::TempDir;
+
+#[path = "support/catalog_version.rs"]
+mod catalog_version;
 use uuid::Uuid;
 
 const PARQUET_FIELD_ID_META_KEY: &str = "PARQUET:field_id";
@@ -12837,7 +12840,7 @@ fn assert_unsupported_catalog_version_error(err: &impl fmt::Display) {
     let rendered = err.to_string();
     assert!(
         rendered.contains("unsupported DuckLake catalog version 2.0")
-            && rendered.contains("supported version is 1.0"),
+            && rendered.contains("supported versions are 1.0, 1.1"),
         "{rendered}"
     );
 }

@@ -36,7 +36,7 @@ use datafusion_ducklake_provider::{
     flush_inlined_data_for_catalog, merge_adjacent_files, register_ducklake_catalog,
     rewrite_data_files_with_options,
 };
-use ducklake_catalog::{SUPPORTED_VERSION, Snapshot, SnapshotId, SnapshotSelector};
+use ducklake_catalog::{Snapshot, SnapshotId, SnapshotSelector};
 use ducklake_storage::{
     CatalogBackend, CleanupOldFilesOptions, ExpireSnapshotsOptions, catalog_settings,
     duckdb_file::DuckDbCatalog, plan_table_scan,
@@ -74,7 +74,7 @@ async fn duckdb_created_duckdb_file_catalog_version_matches_supported_version() 
         .await
         .expect("DuckDB-created DuckDB-file DuckLake metadata should be readable");
 
-    assert_eq!(metadata.version, SUPPORTED_VERSION);
+    assert_eq!(metadata.version, duckdb_oracle_format_version());
 }
 
 #[tokio::test]
@@ -2283,12 +2283,15 @@ async fn upstream_duckdb_file_inlining_enabled_after_create_read_queries_match_d
 }
 
 #[tokio::test]
-#[ignore = "upstream file requires DuckLake 1.1 catalogs"]
 async fn upstream_duckdb_file_inlining_reserved_column_names_read_queries_match_datafusion() {
+    if duckdb_oracle_format_version() == "1.0" {
+        eprintln!("skipping: the upstream file needs a DuckLake 1.1 catalog");
+        return;
+    }
     assert_upstream_duckdb_file_provider_read_oracle(
         "external-projects/ducklake/test/sql/data_inlining/inlining_reserved_column_names.test",
         "ducklake_inlining_reserved_column_names.db",
-        7,
+        3,
     )
     .await;
 }
@@ -6329,11 +6332,21 @@ fn oracle_required() -> bool {
 /// prints a prominent banner so a skipped run is never mistaken for a pass.
 /// DuckLake format version DuckDB uses for catalogs it creates as oracle fixtures.
 ///
-/// DuckDB 2.0 creates DuckLake 1.1 catalogs by default. Set
-/// `DUCKLAKE_ORACLE_FORMAT_VERSION` (for example `1.1`) to run the oracles
-/// against another catalog format version.
+/// Defaults to DuckLake 1.1, which DuckDB 2.0 also creates by default. Set
+/// `DUCKLAKE_ORACLE_FORMAT_VERSION=1.0` to run the oracles against 1.0
+/// catalogs instead.
 fn duckdb_oracle_format_version() -> String {
-    std::env::var("DUCKLAKE_ORACLE_FORMAT_VERSION").unwrap_or_else(|_| "1.0".to_string())
+    std::env::var("DUCKLAKE_ORACLE_FORMAT_VERSION").unwrap_or_else(|_| "1.1".to_string())
+}
+
+/// Name of an inlined data table system column (`row_id`, `begin_snapshot`,
+/// `end_snapshot`) in the catalog format the oracle fixtures use.
+fn inlined_system_column(name: &str) -> String {
+    if duckdb_oracle_format_version() == "1.0" {
+        name.to_string()
+    } else {
+        format!("_ducklake_{name}")
+    }
 }
 
 /// Base DuckDB CLI command for oracle SQL: CSV output without headers, no init
@@ -7393,11 +7406,17 @@ fn duckdb_file_inlined_truncate_counts(catalog_path: &std::path::Path) -> (i64, 
     let quoted_table = duckdb_file_quote_sql_identifier(&table_name);
     let active_inlined_rows = duckdb_file_catalog_scalar_i64(
         catalog_path,
-        &format!("SELECT COUNT(*) FROM {quoted_table} WHERE end_snapshot IS NULL"),
+        &format!(
+            "SELECT COUNT(*) FROM {quoted_table} WHERE {} IS NULL",
+            inlined_system_column("end_snapshot")
+        ),
     );
     let closed_at_latest = duckdb_file_catalog_scalar_i64(
         catalog_path,
-        &format!("SELECT COUNT(*) FROM {quoted_table} WHERE end_snapshot = {latest_snapshot}"),
+        &format!(
+            "SELECT COUNT(*) FROM {quoted_table} WHERE {} = {latest_snapshot}",
+            inlined_system_column("end_snapshot")
+        ),
     );
     (latest_snapshot, active_inlined_rows, closed_at_latest)
 }

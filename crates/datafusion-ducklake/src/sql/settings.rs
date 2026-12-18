@@ -132,8 +132,36 @@ fn ducklake_setting_sql_action(statement: &DFStatement) -> Result<DuckLakeSqlAct
                     values[0]
                 )))
             }
+            SQLStatement::Set(Set::SingleAssignment {
+                hivevar,
+                variable,
+                values,
+                ..
+            }) if is_ducklake_default_version_name(variable) => {
+                if *hivevar {
+                    return Err(DataFusionError::NotImplemented(
+                        "SET HIVEVAR ducklake_default_version is not supported".into(),
+                    ));
+                }
+                if values.len() != 1 {
+                    return Err(DataFusionError::Plan(
+                        "SET ducklake_default_version only supports single value assignment".into(),
+                    ));
+                }
+                Ok(DuckLakeSqlAction::SetConfig(format!(
+                    "SET ducklake.default_version = {}",
+                    values[0]
+                )))
+            }
             _ => Ok(DuckLakeSqlAction::Delegate),
         },
+        DFStatement::Reset(ResetStatement::Variable(variable))
+            if is_ducklake_default_version_name(variable) =>
+        {
+            Ok(DuckLakeSqlAction::SetConfig(
+                "SET ducklake.default_version = ''".into(),
+            ))
+        }
         DFStatement::Reset(ResetStatement::Variable(variable))
             if is_ducklake_target_file_size_name(variable) =>
         {
@@ -186,6 +214,25 @@ fn is_ducklake_max_retry_count_name(name: &ObjectName) -> bool {
         [name] => name.eq_ignore_ascii_case("ducklake_max_retry_count"),
         [prefix, name] => {
             prefix.eq_ignore_ascii_case("ducklake") && name.eq_ignore_ascii_case("max_retry_count")
+        }
+        _ => false,
+    }
+}
+
+fn is_ducklake_default_version_name(name: &ObjectName) -> bool {
+    let Some(parts) = name
+        .0
+        .iter()
+        .map(|part| part.as_ident().map(|ident| ident.value.as_str()))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
+
+    match parts.as_slice() {
+        [name] => name.eq_ignore_ascii_case("ducklake_default_version"),
+        [prefix, name] => {
+            prefix.eq_ignore_ascii_case("ducklake") && name.eq_ignore_ascii_case("default_version")
         }
         _ => false,
     }

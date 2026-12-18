@@ -5,7 +5,8 @@ Apache DataFusion integration. The design keeps DuckLake format logic, catalog
 I/O, and DataFusion planning separate so compatibility decisions can be shared
 across backends instead of copied into every driver.
 
-The implementation targets DuckLake format `1.0`. The public DuckLake
+The implementation reads and writes DuckLake formats `1.0` and `1.1`, and
+creates new catalogs at `1.1` by default. The public DuckLake
 specification at <https://ducklake.select/docs/stable/specification/introduction>
 and the DuckDB DuckLake extension in `external-projects/ducklake` are the
 compatibility references. When those differ, the DuckDB extension behavior is

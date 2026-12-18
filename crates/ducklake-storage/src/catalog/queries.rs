@@ -390,8 +390,11 @@ pub(crate) fn insert_data_file(
     begin_snapshot: i64,
 ) -> CatalogQuery {
     CatalogQuery::new(
-        "INSERT INTO {ducklake_data_file} VALUES \
-         (?1, ?2, ?3, NULL, ?1, ?4, ?5, 'parquet', ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        format!(
+            "INSERT INTO {{ducklake_data_file}} ({}) VALUES \
+             (?1, ?2, ?3, NULL, ?1, ?4, ?5, 'parquet', ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            crate::catalog_ddl::DATA_FILE_INSERT_COLUMNS
+        ),
         vec![
             file.data_file_id.0.into(),
             file.table_id.0.into(),
@@ -424,8 +427,11 @@ pub(crate) fn insert_file_partition_value(value: &FilePartitionValue) -> Catalog
 
 pub(crate) fn insert_file_column_stats(stats: &FileColumnStats) -> CatalogQuery {
     CatalogQuery::new(
-        "INSERT INTO {ducklake_file_column_stats} VALUES \
-         (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        format!(
+            "INSERT INTO {{ducklake_file_column_stats}} ({}) VALUES \
+             (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            crate::catalog_ddl::FILE_COLUMN_STATS_INSERT_COLUMNS
+        ),
         vec![
             stats.data_file_id.0.into(),
             stats.table_id.0.into(),
@@ -468,8 +474,11 @@ pub(crate) fn insert_delete_file(
     format: &str,
 ) -> CatalogQuery {
     CatalogQuery::new(
-        "INSERT INTO {ducklake_delete_file} VALUES \
-         (?1, ?2, ?3, NULL, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, ?11)",
+        format!(
+            "INSERT INTO {{ducklake_delete_file}} ({}) VALUES \
+             (?1, ?2, ?3, NULL, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, ?11)",
+            crate::catalog_ddl::DELETE_FILE_INSERT_COLUMNS
+        ),
         vec![
             file.delete_file_id.0.into(),
             file.table_id.0.into(),
@@ -577,7 +586,8 @@ pub(crate) fn insert_schema(
 ) -> CatalogQuery {
     CatalogQuery::new(
         format!(
-            "INSERT INTO {{ducklake_schema}} VALUES (?1, {}, ?3, NULL, ?4, ?5, TRUE)",
+            "INSERT INTO {{ducklake_schema}} ({}) VALUES (?1, {}, ?3, NULL, ?4, ?5, TRUE)",
+            crate::catalog_ddl::SCHEMA_INSERT_COLUMNS,
             uuid_param("?2", uuid_style)
         ),
         vec![
@@ -974,7 +984,10 @@ pub(crate) fn update_table_column_stats(stats: &TableColumnStats) -> CatalogQuer
 
 pub(crate) fn insert_table_column_stats(stats: &TableColumnStats) -> CatalogQuery {
     CatalogQuery::new(
-        "INSERT INTO {ducklake_table_column_stats} VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        format!(
+            "INSERT INTO {{ducklake_table_column_stats}} ({}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            crate::catalog_ddl::TABLE_COLUMN_STATS_INSERT_COLUMNS
+        ),
         table_column_stats_params(stats),
     )
 }
