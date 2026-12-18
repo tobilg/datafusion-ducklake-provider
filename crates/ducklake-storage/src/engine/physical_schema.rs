@@ -473,6 +473,7 @@ fn arrow_type_to_ducklake(data_type: &DataType) -> Result<String> {
         DataType::Timestamp(TimeUnit::Nanosecond, None) => "timestamp_ns",
         DataType::Timestamp(_, Some(_)) => "timestamptz",
         DataType::Interval(_) => "interval",
+        DataType::Null => "null",
         DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => "varchar",
         DataType::Binary | DataType::LargeBinary | DataType::BinaryView => "blob",
         DataType::FixedSizeBinary(16) => "uuid",

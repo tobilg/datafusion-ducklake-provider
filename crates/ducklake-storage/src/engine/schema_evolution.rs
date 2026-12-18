@@ -1271,7 +1271,7 @@ pub(crate) fn validate_add_column_commit(add: &AddColumnCommit) -> Result<()> {
 ))]
 pub(crate) fn validate_add_column_catalog_state(
     add: &AddColumnCommit,
-    next_catalog_id: i64,
+    first_column_id: i64,
     active_rows: &[(
         ducklake_catalog::ColumnId,
         String,
@@ -1284,13 +1284,13 @@ pub(crate) fn validate_add_column_catalog_state(
     }
 
     for (idx, column) in add.columns.iter().enumerate() {
-        let expected_column_id = next_catalog_id
+        let expected_column_id = first_column_id
             + i64::try_from(idx).map_err(|_| {
                 StorageError::Backend("DuckLake ADD COLUMN index is out of range".into())
             })?;
         if column.column_id.0 != expected_column_id {
             return Err(StorageError::Backend(format!(
-                "DuckLake next_catalog_id sequence expected ADD COLUMN id {}, found {}",
+                "DuckLake column id sequence expected ADD COLUMN id {}, found {}",
                 expected_column_id, column.column_id.0
             )));
         }
@@ -1349,6 +1349,7 @@ pub(crate) fn validate_add_column_catalog_state(
 pub(crate) fn plan_add_columns_commit(
     add: &AddColumnCommit,
     snapshot: CatalogSnapshotIds,
+    max_column_id: i64,
     table_exists: bool,
     active_rows: &[(
         ducklake_catalog::ColumnId,
@@ -1365,8 +1366,9 @@ pub(crate) fn plan_add_columns_commit(
             add.table_id.0
         ))));
     }
-    let allocated_columns =
-        validate_add_column_catalog_state(add, snapshot.next_catalog_id, active_rows)?;
+    let first_column_id =
+        crate::catalog_queries::next_column_id(snapshot.next_catalog_id, max_column_id);
+    let allocated_columns = validate_add_column_catalog_state(add, first_column_id, active_rows)?;
     if !add.table_column_stats.is_empty() && !table_column_stats_exists {
         return Err(StorageError::Backend(
             "DuckLake ADD COLUMN stats require ducklake_table_column_stats".into(),
@@ -1381,8 +1383,7 @@ pub(crate) fn plan_add_columns_commit(
         .schema_version
         .checked_add(1)
         .ok_or_else(|| StorageError::Backend("DuckLake schema version overflow".into()))?;
-    let next_catalog_id = snapshot
-        .next_catalog_id
+    let next_catalog_id = first_column_id
         .checked_add(allocated_columns)
         .ok_or_else(|| {
             StorageError::Backend("DuckLake ADD COLUMN next_catalog_id overflow".into())

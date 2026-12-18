@@ -82,6 +82,7 @@ impl StatsValue {
             | DuckLakeType::TimestampUs
             | DuckLakeType::TimestampMs
             | DuckLakeType::TimestampNs
+            | DuckLakeType::TimestampTzNs
             | DuckLakeType::TimestampS
             | DuckLakeType::TimestampTz => {
                 parse_timestamp_nanos(value).map(StatsValue::TimestampNanos)

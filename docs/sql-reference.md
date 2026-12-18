@@ -1023,6 +1023,35 @@ DROP VIEW lake.main.v_numbers;
 `DROP VIEW` should be executed through `ducklake_sql` when you need DuckLake view
 metadata to close rather than only deregistering a DataFusion table object.
 
+### Nested Schemas
+
+A DuckLake `1.1` catalog can hold schemas inside schemas. Through
+`ducklake_sql`, name each level of the path:
+
+```sql
+CREATE SCHEMA lake.sales;
+CREATE SCHEMA lake.sales.europe;
+CREATE TABLE lake.sales.europe.orders (id INT);
+SELECT * FROM lake.sales.europe.orders;
+DROP SCHEMA lake.sales CASCADE;
+```
+
+DataFusion itself knows one schema level, so a nested schema is registered
+as one schema whose name joins the path with dots. The table above is also
+`lake."sales.europe".orders`, and that is the name plain DataFusion APIs and
+`SHOW TABLES` use.
+
+- The parent schema must exist. In a `1.0` catalog, creating a nested schema
+  fails with `DuckLake 1.0 does not support nested schemas`.
+- `DROP SCHEMA` of a schema that has nested schemas needs `CASCADE`, and then
+  drops them and their tables and views too.
+- A schema that is not nested may itself have a dot in its name
+  (`CREATE SCHEMA lake."a.b"`). If a nested schema `a` / `b` exists as well,
+  the name `a.b` refers to the schema that is not nested.
+- A path is rewritten in table names only. A column reference that spells
+  out the schema path (`lake.sales.europe.orders.id`) is not supported; use
+  a table alias.
+
 SQLite-backed catalogs also support:
 
 ```sql
@@ -1031,6 +1060,16 @@ COMMENT ON VIEW lake.main.v_numbers IS NULL;
 ```
 
 `COMMENT ON VIEW IF EXISTS` is not supported.
+
+In a `1.1` catalog, a column of a view can be commented as well:
+
+```sql
+COMMENT ON COLUMN lake.main.v_numbers.name IS 'display name';
+COMMENT ON COLUMN lake.main.v_numbers.name IS NULL;
+```
+
+In a `1.0` catalog this fails with
+`DuckLake 1.0 does not support COMMENT ON COLUMN for views`.
 
 ## Alter Table
 
@@ -1051,6 +1090,10 @@ Rules:
 - `NOT NULL` new columns require a non-NULL default.
 - Generated columns and extra column constraints are not supported.
 - Nested paths use dotted DuckDB-style paths through `ducklake_sql`.
+- In a `1.1` catalog the column type may also be `TIMESTAMPTZ_NS`
+  (nanosecond timestamp with time zone) or `"NULL"` (a column that holds
+  only NULL). A `1.0` catalog rejects both. A DataFusion
+  `TIMESTAMP WITH TIME ZONE` column is still created as `timestamptz`.
 
 ### Drop Column
 
@@ -1125,8 +1168,11 @@ ALTER TABLE lake.main.events SET PARTITIONED BY (year(event_ts), month(event_ts)
 ALTER TABLE lake.main.events RESET PARTITIONED BY;
 ```
 
-Supported transforms are the implemented DuckLake partition transforms. Unknown
-or unsupported transform functions fail closed.
+Supported transforms are `year`, `month`, `day`, `hour`, `bucket(n, column)`
+and, in `1.1` catalogs, `epoch_year`, `epoch_month`, `epoch_day` and
+`epoch_hour`. The `epoch_*` transforms count whole units since 1970-01-01 in
+UTC (so `epoch_month` of March 2020 is `602`) and take a date or timestamp
+column. Unknown transform functions fail closed.
 
 ## Sorting
 

@@ -345,6 +345,7 @@ where
 
         let commit = CreateSchemaCommit {
             schema_name: name.to_string(),
+            parent_schema: None,
             commit_message: "datafusion create schema".into(),
         };
         commit_create_schema_blocking(Arc::clone(&self.backend), commit)?;
@@ -1293,6 +1294,14 @@ fn validate_create_table_column_names(
             .iter()
             .filter(|column| column.parent_column.is_none())
             .map(|column| column.column_name.as_str()),
+    )
+    .map_err(to_df_err)?;
+    ducklake_storage::validate_column_types(
+        metadata,
+        commit
+            .columns
+            .iter()
+            .map(|column| column.column_type.as_str()),
     )
     .map_err(to_df_err)
 }

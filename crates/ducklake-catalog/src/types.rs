@@ -16,7 +16,10 @@ pub enum DuckLakeType {
     UInt128,
     Float32,
     Float64,
-    Decimal { width: u8, scale: u8 },
+    Decimal {
+        width: u8,
+        scale: u8,
+    },
     Time,
     TimeNs,
     Date,
@@ -26,6 +29,8 @@ pub enum DuckLakeType {
     TimestampNs,
     TimestampS,
     TimestampTz,
+    /// `TIMESTAMP WITH TIME ZONE` in nanoseconds. Needs DuckLake 1.1.
+    TimestampTzNs,
     TimeTz,
     Interval,
     Varchar,
@@ -37,6 +42,8 @@ pub enum DuckLakeType {
     Json,
     Variant,
     Geometry,
+    /// A column that holds only NULLs. Needs DuckLake 1.1.
+    Null,
     Unknown,
 }
 
@@ -107,6 +114,7 @@ impl DuckLakeType {
                 | DuckLakeType::TimestampUs
                 | DuckLakeType::TimestampMs
                 | DuckLakeType::TimestampNs
+                | DuckLakeType::TimestampTzNs
                 | DuckLakeType::TimestampS
                 | DuckLakeType::TimestampTz
         )
@@ -165,6 +173,15 @@ fn decimal_can_promote(from: &DuckLakeType, to: &DuckLakeType) -> bool {
 }
 
 fn timestamp_file_read_cast(from: &DuckLakeType, to: &DuckLakeType) -> bool {
+    // A file column with a time zone reads as either zoned type: the file
+    // records its own unit, and the two types differ only in that.
+    if matches!(
+        (from, to),
+        (DuckLakeType::TimestampTz, DuckLakeType::TimestampTzNs)
+            | (DuckLakeType::TimestampTzNs, DuckLakeType::TimestampTz)
+    ) {
+        return true;
+    }
     let from_precision = timestamp_precision(from);
     let to_precision = timestamp_precision(to);
 
@@ -266,6 +283,8 @@ impl FromStr for DuckLakeType {
             "timestamp_ns" => Ok(DuckLakeType::TimestampNs),
             "timestamp_s" => Ok(DuckLakeType::TimestampS),
             "timestamptz" => Ok(DuckLakeType::TimestampTz),
+            "timestamptz_ns" => Ok(DuckLakeType::TimestampTzNs),
+            "null" => Ok(DuckLakeType::Null),
             "timetz" => Ok(DuckLakeType::TimeTz),
             "interval" => Ok(DuckLakeType::Interval),
             "varchar" => Ok(DuckLakeType::Varchar),
@@ -309,6 +328,8 @@ impl fmt::Display for DuckLakeType {
             DuckLakeType::TimestampNs => f.write_str("timestamp_ns"),
             DuckLakeType::TimestampS => f.write_str("timestamp_s"),
             DuckLakeType::TimestampTz => f.write_str("timestamptz"),
+            DuckLakeType::TimestampTzNs => f.write_str("timestamptz_ns"),
+            DuckLakeType::Null => f.write_str("null"),
             DuckLakeType::TimeTz => f.write_str("timetz"),
             DuckLakeType::Interval => f.write_str("interval"),
             DuckLakeType::Varchar => f.write_str("varchar"),

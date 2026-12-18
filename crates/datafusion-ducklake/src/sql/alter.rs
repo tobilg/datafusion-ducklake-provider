@@ -1841,7 +1841,38 @@ struct DuckLakeViewCommentTarget {
     catalog_name: String,
     schema_name: String,
     view_name: String,
+    /// The commented column, or `None` for a comment on the view itself.
+    column_name: Option<String>,
     comment: Option<String>,
+}
+
+/// Whether the catalog's schema has a view of this name at the latest snapshot.
+#[cfg(feature = "sqlite")]
+async fn ducklake_schema_has_view(
+    catalog: &DuckLakeCatalog<SqliteCatalog>,
+    schema_name: &str,
+    view_name: &str,
+) -> Result<bool> {
+    let backend = catalog.backend_dyn();
+    let latest = current_snapshot_id(backend.as_ref())
+        .await
+        .map_err(ducklake_storage_to_df_err)?;
+    let schemas = backend
+        .schemas_at(latest)
+        .await
+        .map_err(ducklake_storage_to_df_err)?;
+    let Some(schema) = schemas
+        .iter()
+        .find(|schema| schema.schema_name.eq_ignore_ascii_case(schema_name))
+    else {
+        return Ok(false);
+    };
+    Ok(backend
+        .views_at(schema.schema_id, latest)
+        .await
+        .map_err(ducklake_storage_to_df_err)?
+        .iter()
+        .any(|view| view.view_name.eq_ignore_ascii_case(view_name)))
 }
 
 #[cfg(feature = "sqlite")]
@@ -1866,7 +1897,7 @@ fn ducklake_comment_on_view_statement(sql: &str) -> Option<SQLStatement> {
     if matches!(
         statement,
         SQLStatement::Comment {
-            object_type: CommentObject::View,
+            object_type: CommentObject::View | CommentObject::Column,
             ..
         }
     ) {
@@ -1893,15 +1924,56 @@ async fn ducklake_comment_on_view_dataframe(
     let Some(ducklake) = catalog.downcast_ref::<DuckLakeCatalog<SqliteCatalog>>() else {
         return Ok(None);
     };
-    SqliteCatalog::new(ducklake.sqlite_catalog_path())
-        .commit_view_comment(
-            target.schema_name,
-            target.view_name,
-            target.comment,
-            "COMMENT ON VIEW",
-        )
-        .await
-        .map_err(ducklake_storage_to_df_err)?;
+    let sqlite = SqliteCatalog::new(ducklake.sqlite_catalog_path());
+    match target.column_name {
+        Some(column_name) => {
+            // Only views are handled here: a column of a table is left to
+            // the statement's regular path.
+            let Some(schema) = catalog.schema(&target.schema_name) else {
+                return Ok(None);
+            };
+            if !ducklake_schema_has_view(ducklake, &target.schema_name, &target.view_name).await? {
+                return Ok(None);
+            }
+            let Some(view) = schema.table(&target.view_name).await? else {
+                return Ok(None);
+            };
+            let view_schema = view.schema();
+            let column_name = view_schema
+                .fields()
+                .iter()
+                .map(|field| field.name())
+                .find(|name| name.eq_ignore_ascii_case(&column_name))
+                .ok_or_else(|| {
+                    DataFusionError::Plan(format!(
+                        "DuckLake view {}.{} does not have a column named {column_name}",
+                        target.schema_name, target.view_name
+                    ))
+                })?
+                .clone();
+            sqlite
+                .commit_view_column_comment(
+                    target.schema_name,
+                    target.view_name,
+                    column_name,
+                    target.comment,
+                    "COMMENT ON COLUMN",
+                )
+                .await
+                .map_err(ducklake_storage_to_df_err)?;
+        }
+        None => {
+            sqlite
+                .commit_view_comment(
+                    target.schema_name,
+                    target.view_name,
+                    target.comment,
+                    "COMMENT ON VIEW",
+                )
+                .await
+                .map_err(ducklake_storage_to_df_err)?;
+        }
+    }
     ducklake.refresh().await?;
     Ok(Some(empty_dataframe(ctx)))
 }
@@ -1920,7 +1992,8 @@ fn ducklake_view_comment_target(
     else {
         return Ok(None);
     };
-    if !matches!(object_type, CommentObject::View) {
+    let on_column = matches!(object_type, CommentObject::Column);
+    if !on_column && !matches!(object_type, CommentObject::View) {
         return Ok(None);
     }
     if *if_exists {
@@ -1928,11 +2001,20 @@ fn ducklake_view_comment_target(
             "DuckLake COMMENT ON VIEW IF EXISTS is not supported".into(),
         ));
     }
-    let parts = object_name_ident_values(object_name).ok_or_else(|| {
+    let mut parts = object_name_ident_values(object_name).ok_or_else(|| {
         DataFusionError::Plan(format!(
             "DuckLake COMMENT ON VIEW expects a SQL identifier view name, got {object_name}"
         ))
     })?;
+    // A column is named after its view.
+    let column_name = if on_column {
+        if parts.len() < 2 {
+            return Ok(None);
+        }
+        parts.pop()
+    } else {
+        None
+    };
     let (registered_catalog, _) = sqlite_ducklake_catalog(ctx)?;
     let (catalog_name, schema_name, view_name) = match parts.as_slice() {
         [view] => (registered_catalog, "main".to_string(), view.clone()),
@@ -1951,6 +2033,7 @@ fn ducklake_view_comment_target(
         catalog_name,
         schema_name,
         view_name,
+        column_name,
         comment: comment.clone(),
     }))
 }
@@ -2321,6 +2404,8 @@ fn ducklake_type_from_custom_sql_type(name: &ObjectName) -> Result<String> {
         "TIMESTAMP_NS" => "timestamp_ns",
         "TIMESTAMP_US" => "timestamp",
         "TIMESTAMPTZ" => "timestamptz",
+        "TIMESTAMPTZ_NS" => "timestamptz_ns",
+        "NULL" => "null",
         "TIMETZ" => "timetz",
         "HUGEINT" => "int128",
         "UHUGEINT" => "uint128",

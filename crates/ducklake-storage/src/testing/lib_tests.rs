@@ -79,6 +79,8 @@ fn test_schema(schema_id: i64, path: Option<&str>, path_is_relative: bool) -> Sc
         schema_name: format!("schema_{schema_id}"),
         path: path.map(ToString::to_string),
         path_is_relative,
+        parent_schema_id: None,
+        schema_path: vec![format!("schema_{schema_id}").to_string()],
     }
 }
 
@@ -1754,6 +1756,7 @@ fn catalog_object_plans_allocate_ids_and_snapshot_changes() {
     let create_schema = plan_create_schema_catalog_mutation(
         &CreateSchemaCommit {
             schema_name: "analytics".into(),
+            parent_schema: None,
             commit_message: "create schema".into(),
         },
         test_catalog_snapshot_ids(),

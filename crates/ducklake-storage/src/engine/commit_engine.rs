@@ -452,6 +452,7 @@ fn validate_inlined_field_type(field: &ducklake_catalog::SchemaField) -> Result<
         | ducklake_catalog::DuckLakeType::TimestampMs
         | ducklake_catalog::DuckLakeType::TimestampUs
         | ducklake_catalog::DuckLakeType::TimestampNs
+        | ducklake_catalog::DuckLakeType::TimestampTzNs
         | ducklake_catalog::DuckLakeType::TimestampTz
         | ducklake_catalog::DuckLakeType::TimeTz
         | ducklake_catalog::DuckLakeType::Interval

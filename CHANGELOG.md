@@ -21,6 +21,28 @@ The Rust crates follow semantic versioning. The project is licensed under MIT.
   `row_group_count`, and file and table column statistics record
   `min_is_exact` and `max_is_exact`. `AppendFile`, `DeleteFileCommit`,
   `FileColumnStats` and `TableColumnStats` gain the matching fields.
+- Added nested schemas for `1.1` catalogs. `CREATE SCHEMA lake.sales.europe`
+  creates schema `europe` in schema `sales`, and its tables are addressed as
+  `lake.sales.europe.orders`. To DataFusion a nested schema is one schema
+  with a dotted name (`lake."sales.europe"`). `DROP SCHEMA` of a schema that
+  has nested schemas needs `CASCADE`. `SchemaEntry` gains `parent_schema_id`
+  and `schema_path`, and `CreateSchemaCommit` gains `parent_schema`.
+- Added the `timestamptz_ns` and `null` column types for `1.1` catalogs
+  (`TIMESTAMPTZ_NS` and `"NULL"` in `ALTER TABLE ... ADD COLUMN`).
+- Added the `epoch_year`, `epoch_month`, `epoch_day` and `epoch_hour`
+  partition transforms for `1.1` catalogs.
+- Added `COMMENT ON COLUMN` for view columns on SQLite-backed `1.1` catalogs.
+- Deletion vector (Puffin) files that hold the deletes of several snapshots
+  are now read, and flushing inlined deletes of several snapshots writes one
+  such file in a `1.1` catalog.
+- In `1.1` catalogs, `ducklake_merge_adjacent_files` now merges files written
+  before and after a column was added into one file. Files written before a
+  column was dropped, renamed or retyped are still merged on their own.
+- Fixed `ALTER TABLE ... ADD COLUMN` failing with "ADD COLUMN id already
+  exists" on tables whose column ids were not below the catalog id counter,
+  such as the first table of a catalog when it has two or more columns. New
+  column ids are now above every id the table has used. `CatalogBackend`
+  gains `next_column_id`.
 - Fixed inlined rows that could no longer be read after a later schema change
   anywhere in the catalog, such as creating another table. Table creation and
   column or partitioning changes now record a `ducklake_schema_versions` row,

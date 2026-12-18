@@ -156,6 +156,40 @@ impl SqliteCatalog {
         comment: Option<String>,
         commit_message: impl Into<String>,
     ) -> Result<SnapshotId> {
+        self.commit_view_comment_on(schema_name, view_name, None, comment, commit_message)
+            .await
+    }
+
+    /// Sets or clears the comment on a column of a view. Needs a DuckLake
+    /// 1.1 catalog.
+    pub async fn commit_view_column_comment(
+        &self,
+        schema_name: impl Into<String>,
+        view_name: impl Into<String>,
+        column_name: impl Into<String>,
+        comment: Option<String>,
+        commit_message: impl Into<String>,
+    ) -> Result<SnapshotId> {
+        self.commit_view_comment_on(
+            schema_name,
+            view_name,
+            Some(column_name.into()),
+            comment,
+            commit_message,
+        )
+        .await
+    }
+
+    /// Comments on the view, or on one of its columns when `column_name` is
+    /// given.
+    async fn commit_view_comment_on(
+        &self,
+        schema_name: impl Into<String>,
+        view_name: impl Into<String>,
+        column_name: Option<String>,
+        comment: Option<String>,
+        commit_message: impl Into<String>,
+    ) -> Result<SnapshotId> {
         let schema_name = schema_name.into();
         let view_name = view_name.into();
         let commit_message = commit_message.into();
@@ -178,6 +212,11 @@ impl SqliteCatalog {
                     "DuckLake catalog does not contain ducklake_tag".into(),
                 ));
             }
+            if column_name.is_some() && !sqlite_table_exists(&tx, "ducklake_view_column_tag")? {
+                return Err(StorageError::Unsupported(
+                    "DuckLake 1.0 does not support COMMENT ON COLUMN for views".into(),
+                ));
+            }
             let latest = run_catalog_query(
                 &tx,
                 &crate::catalog_queries::latest_snapshot_ids(),
@@ -187,34 +226,18 @@ impl SqliteCatalog {
             .next()
             .ok_or_else(|| StorageError::Backend("DuckLake commit found no snapshots".into()))?;
             let snapshot = SnapshotId(latest.snapshot_id);
-            let exact_schema = run_catalog_query(
+            let visible_schemas = run_catalog_query(
                 &tx,
-                &crate::catalog_queries::visible_schema_exact(&schema_name, snapshot),
+                &crate::catalog_queries::visible_schemas(snapshot),
                 crate::embedded_reads::schema_entry,
             )?;
-            let schema = if !exact_schema.is_empty() {
-                crate::catalog_queries::resolve_visible_schema(
-                    &schema_name,
-                    exact_schema,
-                    Vec::new(),
-                )?
-            } else {
-                let case_matches = run_catalog_query(
-                    &tx,
-                    &crate::catalog_queries::visible_schema_case(&schema_name, snapshot),
-                    crate::embedded_reads::schema_entry,
-                )?;
-                crate::catalog_queries::resolve_visible_schema(
-                    &schema_name,
-                    Vec::new(),
-                    case_matches,
-                )?
-            }
-            .ok_or_else(|| {
-                StorageError::Catalog(ducklake_catalog::CatalogError::NotFound(format!(
-                    "schema {schema_name}"
-                )))
-            })?;
+            let schema =
+                crate::catalog_queries::resolve_visible_schema(&schema_name, visible_schemas)?
+                    .ok_or_else(|| {
+                        StorageError::Catalog(ducklake_catalog::CatalogError::NotFound(format!(
+                            "schema {schema_name}"
+                        )))
+                    })?;
             let exact_view = run_catalog_query(
                 &tx,
                 &crate::catalog_queries::visible_view_exact(schema.schema_id, &view_name, snapshot),
@@ -241,14 +264,31 @@ impl SqliteCatalog {
             })?;
 
             let new_snapshot = latest.snapshot_id + 1;
-            execute_catalog_command(
-                &tx,
-                &crate::catalog_queries::close_comment_tag(view.view_id.0, new_snapshot),
-            )?;
-            execute_catalog_command(
-                &tx,
-                &crate::catalog_queries::insert_comment_tag(view.view_id.0, new_snapshot, comment),
-            )?;
+            let (close_tag, insert_tag) = match &column_name {
+                Some(column_name) => (
+                    crate::catalog_queries::close_view_column_comment_tag(
+                        view.view_id.0,
+                        column_name,
+                        new_snapshot,
+                    ),
+                    crate::catalog_queries::insert_view_column_comment_tag(
+                        view.view_id.0,
+                        column_name,
+                        new_snapshot,
+                        comment,
+                    ),
+                ),
+                None => (
+                    crate::catalog_queries::close_comment_tag(view.view_id.0, new_snapshot),
+                    crate::catalog_queries::insert_comment_tag(
+                        view.view_id.0,
+                        new_snapshot,
+                        comment,
+                    ),
+                ),
+            };
+            execute_catalog_command(&tx, &close_tag)?;
+            execute_catalog_command(&tx, &insert_tag)?;
 
             execute_catalog_command(
                 &tx,

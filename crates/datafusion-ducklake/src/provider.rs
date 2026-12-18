@@ -1062,9 +1062,36 @@ where
     let plan = plan_table_scan(backend, schema_name, table_name, SnapshotSelector::Latest)
         .await
         .map_err(to_df_err)?;
+    if let Some(spec) = specs.iter().find(|spec| spec.transform.is_epoch()) {
+        let version = backend
+            .metadata()
+            .await
+            .and_then(|metadata| Ok(metadata.format_version()?))
+            .map_err(to_df_err)?;
+        if !version.supports_v1_1_metadata() {
+            return Err(to_df_err(ducklake_storage::unsupported_by_catalog_version(
+                version,
+                &format!("the {} partition transform", spec.transform.name()),
+            )));
+        }
+    }
     let mut columns = Vec::with_capacity(specs.len());
     for spec in specs {
         let field = resolve_column_path_for_alter(&plan.schema, &spec.column_path)?;
+        if spec.transform.is_epoch()
+            && !(field.ducklake_type.is_temporal()
+                && !matches!(
+                    field.ducklake_type,
+                    DuckLakeType::Time | DuckLakeType::TimeNs | DuckLakeType::TimeTz
+                ))
+        {
+            return Err(DataFusionError::Plan(format!(
+                "Cannot partition by {}({}) - the transform does not support columns of type {}",
+                spec.transform.name(),
+                field.name,
+                field.ducklake_type
+            )));
+        }
         let path = plan
             .schema
             .by_field_id
@@ -1203,6 +1230,11 @@ where
         .last()
         .cloned()
         .ok_or_else(|| DataFusionError::Plan("DuckLake ADD COLUMN path is empty".into()))?;
+    ducklake_storage::validate_column_types(
+        &backend.metadata().await.map_err(to_df_err)?,
+        [spec.column_type.as_str()],
+    )
+    .map_err(to_df_err)?;
     let (parent_column, column_order) = if spec.column_path.len() == 1 {
         if plan
             .schema
@@ -1258,7 +1290,10 @@ where
         .iter()
         .max_by_key(|snapshot| snapshot.snapshot_id)
         .ok_or_else(|| DataFusionError::Plan("DuckLake catalog has no snapshots".into()))?;
-    let column_id = ColumnId(latest.next_catalog_id);
+    let column_id = backend
+        .next_column_id(plan.table.table_id)
+        .await
+        .map_err(to_df_err)?;
     let table_column_stats =
         added_column_table_stats(plan.table.table_id, column_id, &spec.column_type, &spec)?;
     let snapshot = backend
@@ -1404,6 +1439,7 @@ fn default_stats_bound(ducklake_type: &DuckLakeType, raw: &str) -> Result<String
         | DuckLakeType::TimestampUs
         | DuckLakeType::TimestampMs
         | DuckLakeType::TimestampNs
+        | DuckLakeType::TimestampTzNs
         | DuckLakeType::TimestampS
         | DuckLakeType::TimestampTz
         | DuckLakeType::Interval => {
@@ -4082,7 +4118,12 @@ fn append_inlining_supported_field_by_provider(field: &SchemaField) -> bool {
                     .iter()
                     .all(append_inlining_supported_field_by_provider)
         }
-        DuckLakeType::Variant | DuckLakeType::Geometry | DuckLakeType::Unknown => false,
+        // Rows of these types are always written to data files.
+        DuckLakeType::Variant
+        | DuckLakeType::Geometry
+        | DuckLakeType::TimestampTzNs
+        | DuckLakeType::Null
+        | DuckLakeType::Unknown => false,
         DuckLakeType::Boolean
         | DuckLakeType::Int8
         | DuckLakeType::Int16
@@ -5943,11 +5984,84 @@ fn positional_delete_bytes(
         DeleteFormat::Parquet => {
             positional_delete_parquet_bytes(data_file_path, positions, write_snapshots)
         }
-        DeleteFormat::Puffin => positional_delete_puffin_bytes(positions),
+        DeleteFormat::Puffin if write_snapshots => {
+            positional_delete_puffin_file_bytes(data_file_path, positions)
+        }
+        DeleteFormat::Puffin => {
+            deletion_vector_bytes(positions.iter().map(|position| position.position))
+        }
         DeleteFormat::Unknown(format) => Err(DataFusionError::NotImplemented(format!(
             "DuckLake delete file format {format} is not supported"
         ))),
     }
+}
+
+/// Writes deletes with their snapshots as deletion vectors (DuckLake 1.1).
+///
+/// Deletes of several snapshots become a Puffin file with one vector per
+/// snapshot, each holding the deletes up to that snapshot. Deletes of one
+/// snapshot become a single bare vector, whose snapshot is the delete file's
+/// `begin_snapshot`.
+fn positional_delete_puffin_file_bytes(
+    data_file_path: &str,
+    positions: &[DeletePosition],
+) -> Result<Vec<u8>> {
+    let mut by_snapshot: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
+    for position in positions {
+        by_snapshot
+            .entry(position.begin_snapshot.0)
+            .or_default()
+            .push(position.position);
+    }
+    if by_snapshot.len() < 2 {
+        return deletion_vector_bytes(positions.iter().map(|position| position.position));
+    }
+
+    let mut bytes = PUFFIN_MAGIC.to_vec();
+    let mut blobs = Vec::new();
+    let mut cumulative: Vec<i64> = Vec::new();
+    for (snapshot, deleted) in by_snapshot {
+        cumulative.extend(deleted);
+        let blob = deletion_vector_bytes(cumulative.iter().copied())?;
+        blobs.push(serde_json::json!({
+            "type": PUFFIN_DELETION_VECTOR_BLOB_TYPE,
+            "fields": [],
+            "snapshot-id": -1,
+            "sequence-number": -1,
+            "offset": bytes.len(),
+            "length": blob.len(),
+            "properties": {
+                "referenced-data-file": data_file_path,
+                "cardinality": cumulative.len().to_string(),
+                PUFFIN_SNAPSHOT_PROPERTY: snapshot.to_string(),
+            },
+        }));
+        bytes.extend_from_slice(&blob);
+    }
+    let payload = serde_json::json!({
+        "blobs": blobs,
+        "properties": { "created-by": "ducklake" },
+    })
+    .to_string();
+    let payload_size = u32::try_from(payload.len())
+        .map_err(|_| DataFusionError::Execution("Puffin footer payload is too large".into()))?;
+    bytes.extend_from_slice(PUFFIN_MAGIC);
+    bytes.extend_from_slice(payload.as_bytes());
+    bytes.extend_from_slice(&payload_size.to_le_bytes());
+    bytes.extend_from_slice(&[0; 4]);
+    bytes.extend_from_slice(PUFFIN_MAGIC);
+    Ok(bytes)
+}
+
+/// The footer size of a Puffin delete file: zero for a bare deletion vector.
+fn puffin_footer_size(bytes: &[u8]) -> i64 {
+    let size = bytes.len();
+    if size < PUFFIN_MAGIC.len() + PUFFIN_FOOTER_STRUCT_SIZE || &bytes[..4] != PUFFIN_MAGIC {
+        return 0;
+    }
+    let payload_size =
+        u32::from_le_bytes(bytes[size - 12..size - 8].try_into().expect("four bytes"));
+    i64::from(payload_size) + PUFFIN_FOOTER_STRUCT_SIZE as i64
 }
 
 /// The row group count a DuckLake 1.1 catalog records for a Parquet delete
@@ -5971,7 +6085,7 @@ fn delete_row_group_count(
 fn delete_footer_size_bytes(bytes: &[u8], format: &DeleteFormat) -> Result<Option<i64>> {
     match format {
         DeleteFormat::Parquet => parquet_footer_size_bytes(bytes).map(Some),
-        DeleteFormat::Puffin => Ok(Some(0)),
+        DeleteFormat::Puffin => Ok(Some(puffin_footer_size(bytes))),
         DeleteFormat::Unknown(_) => Ok(None),
     }
 }
@@ -6055,17 +6169,17 @@ fn positional_delete_parquet_bytes(
     Ok(bytes.into_inner())
 }
 
-fn positional_delete_puffin_bytes(positions: &[DeletePosition]) -> Result<Vec<u8>> {
+/// Encodes row positions as one `deletion-vector-v1` blob.
+fn deletion_vector_bytes(positions: impl Iterator<Item = i64>) -> Result<Vec<u8>> {
     let mut by_high_bits: BTreeMap<i32, RoaringBitmap> = BTreeMap::new();
     for position in positions {
-        if position.position < 0 {
+        if position < 0 {
             return Err(DataFusionError::Plan(format!(
-                "DuckLake Puffin delete position cannot be negative: {}",
-                position.position
+                "DuckLake Puffin delete position cannot be negative: {position}"
             )));
         }
-        let high_bits = (position.position >> 32) as i32;
-        let low_bits = (position.position & 0xFFFF_FFFF) as u32;
+        let high_bits = (position >> 32) as i32;
+        let low_bits = (position & 0xFFFF_FFFF) as u32;
         by_high_bits.entry(high_bits).or_default().insert(low_bits);
     }
 
@@ -6778,7 +6892,12 @@ where
                 })
             })?;
         let delete_file_id = DeleteFileId(snapshot.next_file_id + file_offset);
-        let delete_format = DeleteFormat::Parquet;
+        // DuckLake 1.0 reads one deletion vector per file, so there the
+        // deletes of several snapshots go into a Parquet delete file.
+        let delete_format = match delete_write_format(file, &metadata, &plan) {
+            DeleteFormat::Puffin if records_v1_1_metadata(&metadata) => DeleteFormat::Puffin,
+            _ => DeleteFormat::Parquet,
+        };
         let relative_path =
             conflict_plan.regenerated_delete_file_path(&plan, delete_file_id, &delete_format);
         let resolved_path = resolve_path(
@@ -7017,6 +7136,12 @@ where
     let options = merge_adjacent_effective_options(state, &metadata, &plan, options)?;
     let files = merge_adjacent_source_files(&plan, &snapshots)?;
     let schema_versions = merge_adjacent_schema_versions(backend, plan.table.table_id).await?;
+    let schema_versions = if records_v1_1_metadata(&metadata) {
+        merge_schema_versions_into_latest(backend, &plan, schema_versions).await?
+    } else {
+        // A DuckLake 1.0 catalog never merges files across schema versions.
+        schema_versions
+    };
     let file_groups = merge_adjacent_source_file_groups(
         &plan,
         &files,
@@ -7048,7 +7173,8 @@ where
             continue;
         }
         let append_metadata = merge_adjacent_append_metadata(files, &snapshots, plan.snapshot)?;
-        let write_schema = merge_adjacent_group_write_schema(backend, &plan, files).await?;
+        let write_schema =
+            merge_adjacent_group_write_schema(backend, &plan, files, &schema_versions).await?;
         ensure_parquet_data_write_supported_schema(&write_schema, "merge-adjacent compaction")?;
         let logical_schema = arrow_schema_of(&write_schema)?;
         let sort_schema = arrow_schema_of(&plan.schema)?;
@@ -7655,10 +7781,17 @@ async fn merge_adjacent_group_write_schema<B>(
     backend: &B,
     plan: &TableScanPlan,
     files: &[ResolvedFile],
+    schema_versions: &[SchemaVersion],
 ) -> Result<TableSchema>
 where
     B: CatalogBackend + ?Sized,
 {
+    // Files that merge into the latest schema are rewritten under it.
+    if let Some(file) = files.first()
+        && compaction_file_schema_key(file, schema_versions)? == [LATEST_SCHEMA_VERSION_KEY]
+    {
+        return Ok(plan.schema.clone());
+    }
     let schema_snapshot = files
         .iter()
         .map(|file| file.data.validity.begin)
@@ -7746,6 +7879,52 @@ where
         Err(err) if missing_optional_schema_versions_table_error(&err) => Ok(Vec::new()),
         Err(err) => Err(to_df_err(err)),
     }
+}
+
+/// Schema version given to every version whose files can be rewritten under
+/// the latest schema, so that they fall into one compaction group.
+const LATEST_SCHEMA_VERSION_KEY: i64 = i64::MAX;
+
+/// Marks the schema versions whose files can be merged into the latest
+/// schema: the latest version itself, and each older one whose fields all
+/// still exist with the same name and type. Added columns do not prevent a
+/// merge; a dropped, renamed or retyped one does.
+async fn merge_schema_versions_into_latest<B>(
+    backend: &B,
+    plan: &TableScanPlan,
+    mut schema_versions: Vec<SchemaVersion>,
+) -> Result<Vec<SchemaVersion>>
+where
+    B: CatalogBackend + ?Sized,
+{
+    let latest = schema_version_at_snapshot(&schema_versions, plan.snapshot);
+    for version in &mut schema_versions {
+        if version.begin_snapshot.0 > plan.snapshot.0 {
+            continue;
+        }
+        let preserved = if Some(version.schema_version) == latest {
+            true
+        } else {
+            let columns = backend
+                .columns_at(plan.table.table_id, version.begin_snapshot)
+                .await
+                .map_err(to_df_err)?;
+            ducklake_catalog::try_build_schema(&columns, version.begin_snapshot)
+                .is_ok_and(|schema| fields_preserved_in_schema(&schema.columns, &plan.schema))
+        };
+        if preserved {
+            version.schema_version = LATEST_SCHEMA_VERSION_KEY;
+        }
+    }
+    Ok(schema_versions)
+}
+
+fn fields_preserved_in_schema(older: &[SchemaField], latest: &TableSchema) -> bool {
+    older.iter().all(|field| {
+        latest.field(field.field_id).is_some_and(|current| {
+            current.name == field.name && current.ducklake_type == field.ducklake_type
+        }) && fields_preserved_in_schema(&field.children, latest)
+    })
 }
 
 fn merge_adjacent_source_file_groups(
@@ -7967,6 +8146,10 @@ fn partition_transform_sort_key(transform: &PartitionTransform) -> (u8, u32) {
         PartitionTransform::Month => (3, 0),
         PartitionTransform::Day => (4, 0),
         PartitionTransform::Hour => (5, 0),
+        PartitionTransform::EpochYear => (6, 0),
+        PartitionTransform::EpochMonth => (7, 0),
+        PartitionTransform::EpochDay => (8, 0),
+        PartitionTransform::EpochHour => (9, 0),
     }
 }
 
@@ -9164,11 +9347,7 @@ fn partition_directory_name(
 ) -> String {
     let prefix = match transform {
         PartitionTransform::Identity => field_name.to_string(),
-        PartitionTransform::Year => "year".to_string(),
-        PartitionTransform::Month => "month".to_string(),
-        PartitionTransform::Day => "day".to_string(),
-        PartitionTransform::Hour => "hour".to_string(),
-        PartitionTransform::Bucket(_) => "bucket".to_string(),
+        other => other.name().to_string(),
     };
     let lower = prefix.to_ascii_lowercase();
     if used_names.insert(lower) {
@@ -9308,7 +9487,11 @@ fn partition_value_for_transform(
         PartitionTransform::Year
         | PartitionTransform::Month
         | PartitionTransform::Day
-        | PartitionTransform::Hour => transformed_calendar_partition_value(transform, value)
+        | PartitionTransform::Hour
+        | PartitionTransform::EpochYear
+        | PartitionTransform::EpochMonth
+        | PartitionTransform::EpochDay
+        | PartitionTransform::EpochHour => transformed_calendar_partition_value(transform, value)
             .map(|value| Some(value.to_string()))
             .ok_or_else(|| {
                 DataFusionError::NotImplemented(
@@ -9587,7 +9770,7 @@ fn stats_value_at(ty: &DuckLakeType, array: &dyn Array, row: usize) -> Result<Op
                 array.value(row) as i128 * 1_000_000,
             )))
         }
-        DuckLakeType::TimestampNs => {
+        DuckLakeType::TimestampNs | DuckLakeType::TimestampTzNs => {
             let array = array
                 .as_any()
                 .downcast_ref::<TimestampNanosecondArray>()
@@ -10418,7 +10601,7 @@ impl AppendColumnStats {
                     }
                 }
             }
-            DuckLakeType::TimestampNs => {
+            DuckLakeType::TimestampNs | DuckLakeType::TimestampTzNs => {
                 let array = array
                     .as_any()
                     .downcast_ref::<TimestampNanosecondArray>()
@@ -10973,7 +11156,12 @@ fn format_file_stats_value(value: &StatsValue, ducklake_type: &DuckLakeType) -> 
     match value {
         StatsValue::Uuid(bytes) => format_uuid_canonical(bytes),
         StatsValue::Bytes(bytes) => hex_encode_upper(bytes),
-        StatsValue::TimestampNanos(nanos) if matches!(ducklake_type, DuckLakeType::TimestampTz) => {
+        StatsValue::TimestampNanos(nanos)
+            if matches!(
+                ducklake_type,
+                DuckLakeType::TimestampTz | DuckLakeType::TimestampTzNs
+            ) =>
+        {
             format_timestamptz_nanos(*nanos)
         }
         StatsValue::Float(value) if matches!(ducklake_type, DuckLakeType::Float32) => {
@@ -11617,8 +11805,27 @@ pub(crate) async fn read_delete_positions(
                     delete.delete_file_id.0
                 ))
             })?;
-            for position in read_puffin_delete_positions(runtime, delete_path).await? {
-                deleted.insert(position, delete.validity.begin);
+            let bytes = read_path_bytes_for_scan(runtime, delete_path).await?;
+            for vector in puffin_deletion_vectors(&bytes, delete_path)? {
+                // A vector written at a later snapshot holds the earlier
+                // deletes too, so the first snapshot seen for a row stays.
+                if vector
+                    .snapshot
+                    .is_some_and(|snapshot| snapshot.0 > read_snapshot.0)
+                {
+                    continue;
+                }
+                let begin_snapshot = vector.snapshot.unwrap_or(delete.validity.begin);
+                for position in vector.positions {
+                    deleted
+                        .entry(position)
+                        .and_modify(|existing: &mut SnapshotId| {
+                            if begin_snapshot.0 < existing.0 {
+                                *existing = begin_snapshot;
+                            }
+                        })
+                        .or_insert(begin_snapshot);
+                }
             }
             return Ok(deleted);
         }
@@ -11690,11 +11897,112 @@ pub(crate) async fn read_delete_positions(
     Ok(deleted)
 }
 
-async fn read_puffin_delete_positions(
-    runtime: &RuntimeEnv,
-    delete_path: &str,
-) -> Result<HashSet<i64>> {
-    let bytes = read_path_bytes_for_scan(runtime, delete_path).await?;
+/// Magic bytes that open and close a Puffin file and its footer.
+const PUFFIN_MAGIC: &[u8; 4] = b"PFA1";
+/// Footer bytes around the payload: magic, payload size, flags, magic.
+const PUFFIN_FOOTER_STRUCT_SIZE: usize = 16;
+const PUFFIN_DELETION_VECTOR_BLOB_TYPE: &str = "deletion-vector-v1";
+const PUFFIN_SNAPSHOT_PROPERTY: &str = "ducklake-snapshot-id";
+
+/// One deletion vector of a delete file.
+struct PuffinDeletionVector {
+    /// The snapshot that deleted the rows this vector adds to the one
+    /// before it. `None` for a file that holds a single vector, whose
+    /// snapshot is the delete file's `begin_snapshot`.
+    snapshot: Option<SnapshotId>,
+    /// All rows deleted up to `snapshot`.
+    positions: HashSet<i64>,
+}
+
+/// Reads the deletion vectors of a delete file: a Puffin file with one
+/// cumulative vector per snapshot (DuckLake 1.1), or a single bare vector.
+fn puffin_deletion_vectors(bytes: &[u8], delete_path: &str) -> Result<Vec<PuffinDeletionVector>> {
+    let corrupt = |reason: &str| {
+        DataFusionError::Plan(format!(
+            "DuckLake Puffin file {delete_path} is corrupt: {reason}"
+        ))
+    };
+    let size = bytes.len();
+    let min_size = PUFFIN_MAGIC.len() + PUFFIN_FOOTER_STRUCT_SIZE;
+    if size < min_size || &bytes[..4] != PUFFIN_MAGIC {
+        return Ok(vec![PuffinDeletionVector {
+            snapshot: None,
+            positions: decode_deletion_vector(bytes, delete_path)?,
+        }]);
+    }
+
+    if &bytes[size - 4..] != PUFFIN_MAGIC {
+        return Err(corrupt("trailing magic mismatch"));
+    }
+    let u32_at = |offset: usize| {
+        u32::from_le_bytes(bytes[offset..offset + 4].try_into().expect("four bytes"))
+    };
+    if u32_at(size - 8) != 0 {
+        return Err(DataFusionError::NotImplemented(format!(
+            "DuckLake Puffin file {delete_path} has footer flags that are not supported"
+        )));
+    }
+    let payload_size = u32_at(size - 12) as usize;
+    if payload_size > size - min_size {
+        return Err(corrupt("footer payload size out of range"));
+    }
+    let payload_start = size - 12 - payload_size;
+    if &bytes[payload_start - 4..payload_start] != PUFFIN_MAGIC {
+        return Err(corrupt("footer magic mismatch"));
+    }
+    let blob_section_end = payload_start - 4;
+    let footer: serde_json::Value =
+        serde_json::from_slice(&bytes[payload_start..payload_start + payload_size])
+            .map_err(|_| corrupt("failed to parse footer payload"))?;
+    let blobs = footer
+        .get("blobs")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| corrupt("footer has no \"blobs\" list"))?;
+
+    let mut vectors = Vec::new();
+    for blob in blobs {
+        let blob_type = blob
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| corrupt("blob without a type"))?;
+        if blob_type != PUFFIN_DELETION_VECTOR_BLOB_TYPE {
+            continue;
+        }
+        let range = |key: &str| {
+            blob.get(key)
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|value| usize::try_from(value).ok())
+                .ok_or_else(|| corrupt("blob offset/length out of range"))
+        };
+        let (offset, length) = (range("offset")?, range("length")?);
+        if offset < PUFFIN_MAGIC.len()
+            || length > blob_section_end
+            || offset > blob_section_end - length
+        {
+            return Err(corrupt("blob offset/length out of range"));
+        }
+        let snapshot = match blob
+            .get("properties")
+            .and_then(|properties| properties.get(PUFFIN_SNAPSHOT_PROPERTY))
+            .and_then(serde_json::Value::as_str)
+        {
+            Some(value) => Some(SnapshotId(value.parse::<i64>().map_err(|_| {
+                corrupt(&format!(
+                    "invalid {PUFFIN_SNAPSHOT_PROPERTY} property {value:?}"
+                ))
+            })?)),
+            None => None,
+        };
+        vectors.push(PuffinDeletionVector {
+            snapshot,
+            positions: decode_deletion_vector(&bytes[offset..offset + length], delete_path)?,
+        });
+    }
+    Ok(vectors)
+}
+
+/// Decodes one `deletion-vector-v1` blob into row positions.
+fn decode_deletion_vector(bytes: &[u8], delete_path: &str) -> Result<HashSet<i64>> {
     if bytes.len() < 20 {
         return Err(DataFusionError::Plan(format!(
             "DuckLake Puffin deletion vector {delete_path} is too small"
@@ -11738,7 +12046,7 @@ async fn read_puffin_delete_positions(
     offset += 8;
 
     let mut deleted = HashSet::new();
-    let mut cursor = Cursor::new(&bytes);
+    let mut cursor = Cursor::new(bytes);
     for _ in 0..bitmap_count {
         if offset + 4 > checksummed_end {
             return Err(DataFusionError::Plan(format!(
@@ -12657,6 +12965,10 @@ fn ducklake_type_to_arrow(field: &SchemaField) -> Result<DataType> {
         }
         DuckLakeType::TimestampMs => DataType::Timestamp(TimeUnit::Millisecond, None),
         DuckLakeType::TimestampNs => DataType::Timestamp(TimeUnit::Nanosecond, None),
+        DuckLakeType::TimestampTzNs => {
+            DataType::Timestamp(TimeUnit::Nanosecond, Some("UTC".into()))
+        }
+        DuckLakeType::Null => DataType::Null,
         DuckLakeType::TimestampS => DataType::Timestamp(TimeUnit::Second, None),
         DuckLakeType::TimestampTz => DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into())),
         DuckLakeType::TimeTz => DataType::Utf8,
@@ -13189,7 +13501,11 @@ fn partition_value_may_match_comparison(
         PartitionTransform::Year
         | PartitionTransform::Month
         | PartitionTransform::Day
-        | PartitionTransform::Hour => {
+        | PartitionTransform::Hour
+        | PartitionTransform::EpochYear
+        | PartitionTransform::EpochMonth
+        | PartitionTransform::EpochDay
+        | PartitionTransform::EpochHour => {
             if op != Operator::Eq {
                 return None;
             }
@@ -13231,6 +13547,12 @@ fn transformed_calendar_partition_value(
         PartitionTransform::Month => Some(month),
         PartitionTransform::Day => Some(day),
         PartitionTransform::Hour => Some(seconds_of_day / 3_600),
+        PartitionTransform::EpochYear => Some(year - 1970),
+        PartitionTransform::EpochMonth => Some((year - 1970) * 12 + month - 1),
+        PartitionTransform::EpochDay => Some(days),
+        PartitionTransform::EpochHour => days
+            .checked_mul(24)
+            .map(|hours| hours + seconds_of_day / 3_600),
         PartitionTransform::Identity | PartitionTransform::Bucket(_) => None,
     }
 }
@@ -13306,7 +13628,7 @@ fn timestamp_partition_units(ducklake_type: &DuckLakeType, nanos: i128) -> Optio
         DuckLakeType::TimestampS => 1_000_000_000,
         DuckLakeType::TimestampMs => 1_000_000,
         DuckLakeType::Timestamp | DuckLakeType::TimestampUs | DuckLakeType::TimestampTz => 1_000,
-        DuckLakeType::TimestampNs => 1,
+        DuckLakeType::TimestampNs | DuckLakeType::TimestampTzNs => 1,
         _ => return None,
     };
     i64::try_from(nanos.div_euclid(divisor)).ok()

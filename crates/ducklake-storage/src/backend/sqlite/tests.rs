@@ -241,6 +241,7 @@ fn sqlite_create_drop_schema_commits_ducklake_metadata() {
         let created_schema = backend
             .commit_create_schema(CreateSchemaCommit {
                 schema_name: "analytics".into(),
+                parent_schema: None,
                 commit_message: "sqlite create schema".into(),
             })
             .await
@@ -1142,6 +1143,7 @@ fn sqlite_schema_lookup_is_case_insensitive_for_catalog_commits() {
         let err = backend
             .commit_create_schema(CreateSchemaCommit {
                 schema_name: "MAIN".into(),
+                parent_schema: None,
                 commit_message: "create conflicting schema".into(),
             })
             .await

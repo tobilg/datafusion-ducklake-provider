@@ -252,12 +252,39 @@ macro_rules! impl_catalog_backend_read_methods_direct {
         }
 
         catalog_async_method! { |this|
+            fn next_column_id(
+                &self,
+                table: ducklake_catalog::TableId,
+            ) -> $crate::Result<ducklake_catalog::ColumnId> {
+                // A catalog without file column statistics is searched by
+                // its columns alone.
+                let max_column_id = match $crate::catalog_async_query_methods::AsyncReadQueryExecutor::run_read_query(this, &$crate::embedded_reads::max_column_id(table, true)).await {
+                    Ok(rows) => rows,
+                    Err(_) => $crate::catalog_async_query_methods::AsyncReadQueryExecutor::run_read_query(this, &$crate::embedded_reads::max_column_id(table, false)).await?,
+                }
+                .into_iter()
+                .next()
+                .unwrap_or(0);
+                let next_catalog_id = $crate::catalog_async_query_methods::AsyncReadQueryExecutor::run_read_query(this, &$crate::embedded_reads::snapshots())
+                    .await?
+                    .iter()
+                    .max_by_key(|snapshot| snapshot.snapshot_id)
+                    .map_or(0, |snapshot| snapshot.next_catalog_id);
+                Ok(ducklake_catalog::ColumnId($crate::catalog_queries::next_column_id(
+                    next_catalog_id,
+                    max_column_id,
+                )))
+            }
+        }
+
+        catalog_async_method! { |this|
             fn schemas_at(
                 &self,
                 snapshot: ducklake_catalog::SnapshotId,
             ) -> $crate::Result<Vec<ducklake_catalog::SchemaEntry>> {
                 $crate::catalog_async_query_methods::AsyncReadQueryExecutor::run_read_query(this, &$crate::embedded_reads::schemas_at(snapshot))
                     .await
+                    .map(ducklake_catalog::qualify_nested_schemas)
             }
         }
 

@@ -224,6 +224,7 @@ use crate::config::{
 
 include!("state.rs");
 include!("frontend.rs");
+include!("nested_schema.rs");
 include!("attach.rs");
 include!("transaction.rs");
 include!("maintenance.rs");

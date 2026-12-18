@@ -694,6 +694,7 @@ fn live_postgres_create_drop_schema_commits_ducklake_metadata() {
             let created_schema = backend
                 .commit_create_schema(CreateSchemaCommit {
                     schema_name: "analytics".into(),
+                    parent_schema: None,
                     commit_message: "postgres create schema".into(),
                 })
                 .await

@@ -454,6 +454,29 @@ pub fn unsupported_by_catalog_version(version: DuckLakeVersion, feature: &str) -
     ))
 }
 
+/// Rejects column types that the catalog's format version does not have.
+///
+/// `column_types` are DuckLake type names as stored in the catalog, such as
+/// `timestamptz_ns`.
+pub fn validate_column_types<'a>(
+    metadata: &CatalogMetadata,
+    column_types: impl IntoIterator<Item = &'a str>,
+) -> Result<()> {
+    let version = metadata.format_version()?;
+    if version.supports_v1_1_metadata() {
+        return Ok(());
+    }
+    for column_type in column_types {
+        let feature = match column_type {
+            "null" => "the NULL type",
+            "timestamptz_ns" => "the TIMESTAMPTZ_NS type",
+            _ => continue,
+        };
+        return Err(unsupported_by_catalog_version(version, feature));
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_loaded_ducklake_metadata(
     catalog_type: &str,
     metadata: &CatalogMetadata,
@@ -514,6 +537,13 @@ pub trait CatalogBackend: Send + Sync {
     async fn snapshot_changes(&self) -> Result<Vec<SnapshotChange>>;
     async fn schema_versions(&self, table: ducklake_catalog::TableId)
     -> Result<Vec<SchemaVersion>>;
+    /// The id for the next column added to the table at the latest
+    /// snapshot. It is above every column id the table has used, so the id
+    /// of a dropped column is not given out again.
+    async fn next_column_id(
+        &self,
+        table: ducklake_catalog::TableId,
+    ) -> Result<ducklake_catalog::ColumnId>;
     async fn schemas_at(&self, snapshot: ducklake_catalog::SnapshotId) -> Result<Vec<SchemaEntry>>;
     async fn tables_at(
         &self,

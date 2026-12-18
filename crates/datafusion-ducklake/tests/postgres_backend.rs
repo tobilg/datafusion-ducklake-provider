@@ -82,16 +82,6 @@ fn duckdb_oracle_format_version() -> String {
     std::env::var("DUCKLAKE_ORACLE_FORMAT_VERSION").unwrap_or_else(|_| "1.1".to_string())
 }
 
-/// Name of an inlined data table system column (`row_id`, `begin_snapshot`,
-/// `end_snapshot`) in the catalog format the oracle fixtures use.
-fn inlined_system_column(name: &str) -> String {
-    if duckdb_oracle_format_version() == "1.0" {
-        name.to_string()
-    } else {
-        format!("_ducklake_{name}")
-    }
-}
-
 /// Base DuckDB CLI command for oracle SQL: CSV output without headers, no init
 /// file, and the configured default DuckLake format version for new catalogs.
 fn duckdb_oracle_command() -> Command {

@@ -2394,6 +2394,8 @@ fn ducklake_add_data_files_type_compatible(
             (table_type, parquet_type),
             (DuckLakeType::Timestamp, DuckLakeType::TimestampUs)
                 | (DuckLakeType::TimestampUs, DuckLakeType::Timestamp)
+                | (DuckLakeType::TimestampTz, DuckLakeType::TimestampTzNs)
+                | (DuckLakeType::TimestampTzNs, DuckLakeType::TimestampTz)
         )
         || table_type.is_valid_file_read_cast_from(parquet_type)
 }
@@ -2433,7 +2435,9 @@ fn ducklake_type_from_arrow_data_type(data_type: &DataType) -> Result<DuckLakeTy
         DataType::Timestamp(TimeUnit::Millisecond, None) => Ok(DuckLakeType::TimestampMs),
         DataType::Timestamp(TimeUnit::Microsecond, None) => Ok(DuckLakeType::Timestamp),
         DataType::Timestamp(TimeUnit::Nanosecond, None) => Ok(DuckLakeType::TimestampNs),
+        DataType::Timestamp(TimeUnit::Nanosecond, Some(_)) => Ok(DuckLakeType::TimestampTzNs),
         DataType::Timestamp(_, Some(_)) => Ok(DuckLakeType::TimestampTz),
+        DataType::Null => Ok(DuckLakeType::Null),
         DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => Ok(DuckLakeType::Varchar),
         DataType::Binary | DataType::LargeBinary | DataType::BinaryView => Ok(DuckLakeType::Blob),
         DataType::FixedSizeBinary(16) => Ok(DuckLakeType::Uuid),

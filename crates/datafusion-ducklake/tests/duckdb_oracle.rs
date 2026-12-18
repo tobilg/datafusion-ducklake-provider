@@ -14601,6 +14601,8 @@ fn active_data_file_path(fixture: &DuckDbFixture, table_name: &str) -> std::path
         schema_name: "main".to_string(),
         path: schema_path,
         path_is_relative: schema_path_is_relative,
+        parent_schema_id: None,
+        schema_path: vec!["main".to_string()],
     };
     let table = TableEntry {
         table_id: TableId(table_id),
@@ -19867,9 +19869,11 @@ fn duckdb_oracle_data_file_path(
             begin: SnapshotId(0),
             end: None,
         },
+        schema_path: vec![schema_name.clone()],
         schema_name,
         path: schema_path,
         path_is_relative: schema_path_is_relative,
+        parent_schema_id: None,
     };
     let table = TableEntry {
         table_id: TableId(table_id),

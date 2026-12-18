@@ -100,7 +100,7 @@ DuckLake convenience SQL. Normal DataFusion SQL still runs through DataFusion.
 | `ATTACH` / `DETACH` | Supported subset | Explicit `ducklake:duckdb:`, `ducklake:sqlite:`, `ducklake:postgres:`, and `ducklake:quack:` forms are supported when the matching feature is enabled. Secret-backed attach is not supported. |
 | `ducklake_scan` table function | Supported | Supports table/schema arguments and snapshot version/timestamp selectors. |
 | `SELECT` | Supported | Includes projection pushdown, filter pushdown to Parquet, row-level delete application, inlined data reads, and snapshot selectors through provider creation. |
-| Catalog DDL | Supported subset | `CREATE/DROP SCHEMA`, `CREATE TABLE`, CTAS, `DROP TABLE`, `CREATE/DROP VIEW`; view comments are SQLite-only. |
+| Catalog DDL | Supported subset | `CREATE/DROP SCHEMA`, `CREATE TABLE`, CTAS, `DROP TABLE`, `CREATE/DROP VIEW`; nested schemas in `1.1` catalogs; view and view-column comments are SQLite-only. |
 | `INSERT` | Supported | Appends create new DuckLake snapshots on latest, unpinned providers. |
 | `DELETE` | Supported | Row deletes and metadata-only truncate where the table shape permits it. |
 | `UPDATE` | Supported subset | Writes delete metadata plus replacement rows; narrow DuckDB-style joined mutation rewrites are supported when reducible to source key literals. |
@@ -121,14 +121,15 @@ DuckLake convenience SQL. Normal DataFusion SQL still runs through DataFusion.
 |---|---|---|
 | Boolean, integer, float, string | Supported | Covered by unit and oracle tests. |
 | Date, time, timestamp, interval | Supported | Includes inlined-data conversion paths covered by DuckDB-reference tests. |
+| `timestamptz_ns` and `null` (`1.1` catalogs) | Supported subset | Read and written in Parquet files and read from SQLite and Postgres inlined data. Rows written by this provider always go to data files; inlined rows of these types in DuckDB-file and Quack catalogs are not read. |
 | Decimal | Supported | Includes Arrow decimal handling; unsupported unsafe conversions fail closed. |
 | UUID and binary/blob | Supported | DuckLake-compatible encoding/decoding paths are covered in storage and Quack tests. |
 | Nested list, struct, and map | Supported subset | Read/write and inlined-data paths exist for documented DuckLake shapes; unsupported type or conversion cases fail closed. |
 | Geometry | Supported subset | Treated as binary-compatible DuckLake data where represented in persisted files; no general spatial SQL runtime is provided. |
-| Delete files and deletion vectors | Supported | Reads apply row-level deletes; writes can produce delete metadata and maintenance can rewrite/compact affected files. |
+| Delete files and deletion vectors | Supported | Includes Puffin files with the deletes of several snapshots (`1.1`). Reads apply row-level deletes; writes can produce delete metadata and maintenance can rewrite/compact affected files. |
 | Partial files and row lineage | Supported | Covered by read-fidelity and oracle tests. Virtual row columns are opt-in through the provider/analyzer APIs. |
 | Inlined data | Supported | Reads, writes, flush, cleanup, and Quack conversion paths are covered by targeted and oracle tests. |
-| Partition metadata | Supported | Partition DDL, metadata persistence, and partition-aware maintenance paths are covered by oracle tests. |
+| Partition metadata | Supported | Partition DDL, metadata persistence, and partition-aware maintenance paths are covered by oracle tests. The `epoch_*` transforms need a `1.1` catalog. |
 | Sort metadata | Supported | Sorted-by metadata and sort-aware write/compaction paths are implemented for documented shapes. |
 | Variant | Not supported | Tables with DuckLake `variant` columns are rejected for scans and writes. |
 | Encryption | Not supported | Encrypted catalogs and encrypted data/delete files fail closed; no key lookup or decryption is attempted. |

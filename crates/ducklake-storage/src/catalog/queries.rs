@@ -211,6 +211,33 @@ pub(crate) fn close_table(table_id: TableId, new_snapshot: i64) -> CatalogQuery 
     )
 }
 
+/// Ends the column tags of a dropped view. Run before the view is closed.
+pub(crate) fn close_view_column_tags(view_id: ViewId, new_snapshot: i64) -> CatalogQuery {
+    CatalogQuery::new(
+        "UPDATE {ducklake_view_column_tag} \
+         SET end_snapshot = ?2 \
+         WHERE view_id = ?1 AND end_snapshot IS NULL",
+        vec![view_id.0.into(), new_snapshot.into()],
+    )
+}
+
+/// Ends the column tags of every view of a dropped schema. Run before the
+/// views are closed.
+pub(crate) fn close_view_column_tags_for_schema(
+    schema_id: SchemaId,
+    snapshot: SnapshotId,
+    new_snapshot: i64,
+) -> CatalogQuery {
+    CatalogQuery::new(
+        "UPDATE {ducklake_view_column_tag} \
+         SET end_snapshot = ?2 \
+         WHERE end_snapshot IS NULL AND view_id IN ( \
+             SELECT view_id FROM {ducklake_view} \
+             WHERE schema_id = ?1 AND begin_snapshot <= ?3 AND end_snapshot IS NULL)",
+        vec![schema_id.0.into(), new_snapshot.into(), snapshot.0.into()],
+    )
+}
+
 pub(crate) fn close_view(view_id: ViewId, new_snapshot: i64) -> CatalogQuery {
     CatalogQuery::new(
         "UPDATE {ducklake_view} \
@@ -611,21 +638,34 @@ pub(crate) fn insert_schema(
     schema_uuid: String,
     new_snapshot: i64,
     schema_name: &str,
+    path: &str,
+    parent_schema_id: Option<SchemaId>,
     uuid_style: UuidParamStyle,
 ) -> CatalogQuery {
+    // Only a nested schema names `parent_schema_id`, which DuckLake 1.0
+    // catalogs do not have.
+    let (parent_column, parent_value) = match parent_schema_id {
+        Some(_) => (", parent_schema_id", ", ?6"),
+        None => ("", ""),
+    };
+    let mut params = vec![
+        schema_id.into(),
+        schema_uuid.into(),
+        new_snapshot.into(),
+        schema_name.into(),
+        path.into(),
+    ];
+    if let Some(parent_schema_id) = parent_schema_id {
+        params.push(parent_schema_id.0.into());
+    }
     CatalogQuery::new(
         format!(
-            "INSERT INTO {{ducklake_schema}} ({}) VALUES (?1, {}, ?3, NULL, ?4, ?5, TRUE)",
+            "INSERT INTO {{ducklake_schema}} ({}{parent_column}) \
+             VALUES (?1, {}, ?3, NULL, ?4, ?5, TRUE{parent_value})",
             crate::catalog_ddl::SCHEMA_INSERT_COLUMNS,
             uuid_param("?2", uuid_style)
         ),
-        vec![
-            schema_id.into(),
-            schema_uuid.into(),
-            new_snapshot.into(),
-            schema_name.into(),
-            format!("{schema_name}/").into(),
-        ],
+        params,
     )
 }
 
@@ -1359,6 +1399,33 @@ pub(crate) fn visible_columns(table_id: TableId, snapshot: SnapshotId) -> Catalo
     )
 }
 
+/// The highest column id the table has ever used, as one row shaped like
+/// those of [`active_column_refs`]. A dropped column keeps its id in old
+/// data files, so a new column must get a higher one.
+///
+/// File column statistics are searched too when the catalog has them: before
+/// DuckLake 1.1 a column added and dropped in one transaction left its id
+/// only there.
+pub(crate) fn max_column_id_ref(table_id: TableId, file_column_stats: bool) -> CatalogQuery {
+    let sql = if file_column_stats {
+        "SELECT COALESCE(MAX(column_id), 0), '', CAST(NULL AS BIGINT) FROM ( \
+         SELECT MAX(column_id) AS column_id FROM {ducklake_column} WHERE table_id = ?1 \
+         UNION ALL \
+         SELECT MAX(column_id) AS column_id FROM {ducklake_file_column_stats} WHERE table_id = ?1 \
+         ) AS column_ids"
+    } else {
+        "SELECT COALESCE(MAX(column_id), 0), '', CAST(NULL AS BIGINT) \
+         FROM {ducklake_column} WHERE table_id = ?1"
+    };
+    CatalogQuery::new(sql, vec![table_id.0.into()])
+}
+
+/// The id of the first column a table gets next: above every id the table
+/// has used and not below the catalog's id counter.
+pub(crate) fn next_column_id(next_catalog_id: i64, max_column_id: i64) -> i64 {
+    next_catalog_id.max(max_column_id.saturating_add(1))
+}
+
 pub(crate) fn active_column_refs(table_id: TableId, snapshot: SnapshotId) -> CatalogQuery {
     CatalogQuery::new(
         "SELECT column_id, column_name, parent_column \
@@ -1670,6 +1737,36 @@ pub(crate) fn close_comment_tag(object_id: i64, new_snapshot: i64) -> CatalogQue
     )
 }
 
+pub(crate) fn close_view_column_comment_tag(
+    view_id: i64,
+    column_name: &str,
+    new_snapshot: i64,
+) -> CatalogQuery {
+    CatalogQuery::new(
+        "UPDATE {ducklake_view_column_tag} \
+         SET end_snapshot = ?1 \
+         WHERE view_id = ?2 AND column_name = ?3 AND key = 'comment' AND end_snapshot IS NULL",
+        vec![new_snapshot.into(), view_id.into(), column_name.into()],
+    )
+}
+
+pub(crate) fn insert_view_column_comment_tag(
+    view_id: i64,
+    column_name: &str,
+    new_snapshot: i64,
+    comment: Option<String>,
+) -> CatalogQuery {
+    CatalogQuery::new(
+        "INSERT INTO {ducklake_view_column_tag} VALUES (?1, ?2, ?3, NULL, 'comment', ?4)",
+        vec![
+            view_id.into(),
+            column_name.into(),
+            new_snapshot.into(),
+            CatalogParam::OptString(comment),
+        ],
+    )
+}
+
 pub(crate) fn insert_comment_tag(
     object_id: i64,
     new_snapshot: i64,
@@ -1711,27 +1808,27 @@ pub(crate) fn insert_squashed_snapshot_change(
     )
 }
 
-pub(crate) fn visible_schema_exact(schema_name: &str, snapshot: SnapshotId) -> CatalogQuery {
-    CatalogQuery::new(
-        "SELECT schema_id, {schema_uuid_as_text}, begin_snapshot, end_snapshot, schema_name, path, path_is_relative \
-         FROM {ducklake_schema} \
-         WHERE schema_name = ?1 \
-           AND begin_snapshot <= ?2 \
-           AND (end_snapshot IS NULL OR ?2 < end_snapshot) \
-         ORDER BY schema_id",
-        vec![schema_name.into(), snapshot.0.into()],
-    )
-}
+/// The select list and source for schema rows, as `schema_entry` reads them.
+///
+/// The last column is `parent_schema_id`. A DuckLake 1.0 catalog has no such
+/// column; the name then resolves to the `fallback` relation and reads NULL,
+/// so one statement serves both catalog versions.
+pub(crate) const SCHEMA_ROW_SELECT: &str = "SELECT s.schema_id, {schema_uuid_as_text}, \
+     s.begin_snapshot, s.end_snapshot, s.schema_name, s.path, s.path_is_relative, \
+     (SELECT parent_schema_id FROM {ducklake_schema} p \
+      WHERE p.schema_id = s.schema_id AND p.begin_snapshot = s.begin_snapshot LIMIT 1) \
+     FROM {ducklake_schema} s \
+     CROSS JOIN (SELECT CAST(NULL AS BIGINT) AS parent_schema_id) fallback";
 
-pub(crate) fn visible_schema_case(schema_name: &str, snapshot: SnapshotId) -> CatalogQuery {
+/// Every schema visible at `snapshot`, each named by its own name.
+pub(crate) fn visible_schemas(snapshot: SnapshotId) -> CatalogQuery {
     CatalogQuery::new(
-        "SELECT schema_id, {schema_uuid_as_text}, begin_snapshot, end_snapshot, schema_name, path, path_is_relative \
-         FROM {ducklake_schema} \
-         WHERE lower(schema_name) = lower(?1) \
-           AND begin_snapshot <= ?2 \
-           AND (end_snapshot IS NULL OR ?2 < end_snapshot) \
-         ORDER BY schema_id",
-        vec![schema_name.into(), snapshot.0.into()],
+        format!(
+            "{SCHEMA_ROW_SELECT} WHERE s.begin_snapshot <= ?1 \
+             AND (s.end_snapshot IS NULL OR ?1 < s.end_snapshot) \
+             ORDER BY s.schema_id"
+        ),
+        vec![snapshot.0.into()],
     )
 }
 
@@ -1818,25 +1915,54 @@ pub(crate) fn visible_views_case(
     )
 }
 
+/// Finds the schema addressed by `schema_name` among the visible schemas, as
+/// `visible_schemas` returns them.
+///
+/// A nested schema is addressed by its dotted name. An exact match wins over
+/// one that differs in ASCII case. When a dotted name fits several schemas,
+/// the one with the shortest path wins, so a schema that is not nested and has
+/// a dot in its name hides a nested schema of the same dotted name.
 pub(crate) fn resolve_visible_schema(
     schema_name: &str,
-    exact: Vec<SchemaEntry>,
-    case_matches: Vec<SchemaEntry>,
+    visible: Vec<SchemaEntry>,
 ) -> Result<Option<SchemaEntry>> {
-    match exact.len() {
-        1 => return Ok(exact.into_iter().next()),
-        count if count > 1 => {
-            return Err(StorageError::Backend(format!(
+    let schemas = ducklake_catalog::qualify_nested_schemas(visible);
+    let shortest = |matches: Vec<&SchemaEntry>| -> (Option<SchemaEntry>, usize) {
+        let depth = matches
+            .iter()
+            .map(|schema| schema.schema_path.len())
+            .min()
+            .unwrap_or(0);
+        let mut shortest = matches
+            .into_iter()
+            .filter(|schema| schema.schema_path.len() == depth);
+        let first = shortest.next().cloned();
+        (first, 1 + shortest.count())
+    };
+
+    let exact: Vec<&SchemaEntry> = schemas
+        .iter()
+        .filter(|schema| schema.schema_name == schema_name)
+        .collect();
+    if !exact.is_empty() {
+        return match shortest(exact) {
+            (schema, 1) => Ok(schema),
+            (_, count) => Err(StorageError::Backend(format!(
                 "DuckLake visible schema lookup returned {count} exact rows for {schema_name}"
-            )));
-        }
-        _ => {}
+            ))),
+        };
     }
 
-    match case_matches.len() {
-        0 => Ok(None),
-        1 => Ok(case_matches.into_iter().next()),
-        count => Err(StorageError::Backend(format!(
+    let case_matches: Vec<&SchemaEntry> = schemas
+        .iter()
+        .filter(|schema| schema.schema_name.eq_ignore_ascii_case(schema_name))
+        .collect();
+    if case_matches.is_empty() {
+        return Ok(None);
+    }
+    match shortest(case_matches) {
+        (schema, 1) => Ok(schema),
+        (_, count) => Err(StorageError::Backend(format!(
             "ambiguous DuckLake schema identifier {schema_name:?}: {count} visible schemas differ only by ASCII case"
         ))),
     }
@@ -2015,12 +2141,8 @@ pub(crate) fn validate_partitioning_columns(
 
 pub(crate) fn partition_transform_string(transform: &PartitionTransform) -> String {
     match transform {
-        PartitionTransform::Identity => "identity".to_string(),
         PartitionTransform::Bucket(bucket_count) => format!("bucket({bucket_count})"),
-        PartitionTransform::Year => "year".to_string(),
-        PartitionTransform::Month => "month".to_string(),
-        PartitionTransform::Day => "day".to_string(),
-        PartitionTransform::Hour => "hour".to_string(),
+        other => other.name().to_string(),
     }
 }
 
@@ -2080,6 +2202,10 @@ fn render_table_refs(sql: &str, style: TableRefStyle<'_>) -> String {
         .replace("{ducklake_table}", &table("ducklake_table"))
         .replace("{ducklake_view}", &table("ducklake_view"))
         .replace("{ducklake_tag}", &table("ducklake_tag"))
+        .replace(
+            "{ducklake_view_column_tag}",
+            &table("ducklake_view_column_tag"),
+        )
         .replace(
             "{ducklake_partition_info}",
             &table("ducklake_partition_info"),

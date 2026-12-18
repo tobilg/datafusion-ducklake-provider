@@ -5499,6 +5499,7 @@ fn live_quack_create_drop_schema_commits_ducklake_metadata_when_enabled() {
             let created_schema = catalog
                 .commit_create_schema(CreateSchemaCommit {
                     schema_name: "analytics".into(),
+                    parent_schema: None,
                     commit_message: "quack create schema".into(),
                 })
                 .await

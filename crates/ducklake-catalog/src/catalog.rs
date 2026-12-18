@@ -90,9 +90,71 @@ pub struct SchemaEntry {
     pub schema_id: SchemaId,
     pub schema_uuid: String,
     pub validity: Validity,
+    /// The name the schema is addressed by. For a nested schema this is the
+    /// names in `schema_path` joined with dots, such as `sales.europe`.
     pub schema_name: String,
     pub path: Option<String>,
     pub path_is_relative: bool,
+    /// The parent of a nested schema. Nested schemas need DuckLake 1.1.
+    pub parent_schema_id: Option<SchemaId>,
+    /// The schema's own name preceded by the names of its ancestors,
+    /// outermost first. A schema that is not nested has one element.
+    pub schema_path: Vec<String>,
+}
+
+impl SchemaEntry {
+    /// The schema's own name, without the names of its ancestors.
+    pub fn local_name(&self) -> &str {
+        self.schema_path
+            .last()
+            .map(String::as_str)
+            .unwrap_or(&self.schema_name)
+    }
+}
+
+/// Gives nested schemas their dotted `schema_name` and their `schema_path`.
+///
+/// Takes the schemas visible at one snapshot, each named by its own name, and
+/// returns them ordered by name. A schema whose parent is not among them is
+/// left out, together with its descendants.
+pub fn qualify_nested_schemas(schemas: Vec<SchemaEntry>) -> Vec<SchemaEntry> {
+    if schemas
+        .iter()
+        .all(|schema| schema.parent_schema_id.is_none())
+    {
+        return schemas;
+    }
+    let parents: std::collections::HashMap<SchemaId, (String, Option<SchemaId>)> = schemas
+        .iter()
+        .map(|schema| {
+            (
+                schema.schema_id,
+                (schema.local_name().to_string(), schema.parent_schema_id),
+            )
+        })
+        .collect();
+    let mut qualified: Vec<SchemaEntry> = schemas
+        .into_iter()
+        .filter_map(|mut schema| {
+            let mut path = vec![schema.local_name().to_string()];
+            let mut parent = schema.parent_schema_id;
+            while let Some(parent_id) = parent {
+                // A path longer than the schema count means a parent cycle.
+                if path.len() > parents.len() {
+                    return None;
+                }
+                let (name, grandparent) = parents.get(&parent_id)?;
+                path.push(name.clone());
+                parent = *grandparent;
+            }
+            path.reverse();
+            schema.schema_name = path.join(".");
+            schema.schema_path = path;
+            Some(schema)
+        })
+        .collect();
+    qualified.sort_by(|left, right| left.schema_name.cmp(&right.schema_name));
+    qualified
 }
 
 #[derive(Debug, Clone)]
@@ -936,9 +998,42 @@ pub enum PartitionTransform {
     Month,
     Day,
     Hour,
+    /// Whole years since 1970. The `Epoch*` transforms need DuckLake 1.1.
+    EpochYear,
+    /// Whole months since January 1970.
+    EpochMonth,
+    /// Whole days since 1970-01-01.
+    EpochDay,
+    /// Whole hours since 1970-01-01 00:00 UTC.
+    EpochHour,
 }
 
 impl PartitionTransform {
+    /// The transform's name in the catalog and in data file paths. A bucket
+    /// transform is named without its bucket count.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Identity => "identity",
+            Self::Bucket(_) => "bucket",
+            Self::Year => "year",
+            Self::Month => "month",
+            Self::Day => "day",
+            Self::Hour => "hour",
+            Self::EpochYear => "epoch_year",
+            Self::EpochMonth => "epoch_month",
+            Self::EpochDay => "epoch_day",
+            Self::EpochHour => "epoch_hour",
+        }
+    }
+
+    /// Whether this is one of the transforms counting from 1970.
+    pub fn is_epoch(&self) -> bool {
+        matches!(
+            self,
+            Self::EpochYear | Self::EpochMonth | Self::EpochDay | Self::EpochHour
+        )
+    }
+
     pub fn parse(raw: &str) -> Result<Self, crate::CatalogError> {
         let value = raw.trim();
         let lower = value.to_ascii_lowercase();
@@ -948,6 +1043,10 @@ impl PartitionTransform {
             "month" => Ok(Self::Month),
             "day" => Ok(Self::Day),
             "hour" => Ok(Self::Hour),
+            "epoch_year" => Ok(Self::EpochYear),
+            "epoch_month" => Ok(Self::EpochMonth),
+            "epoch_day" => Ok(Self::EpochDay),
+            "epoch_hour" => Ok(Self::EpochHour),
             _ if lower.starts_with("bucket(") && lower.ends_with(')') => {
                 let inner = &lower[7..lower.len() - 1];
                 let bucket_count = inner.trim().parse::<u32>().map_err(|_| {

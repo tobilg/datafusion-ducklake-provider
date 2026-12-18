@@ -65,6 +65,10 @@ use tempfile::TempDir;
 
 #[path = "support/catalog_version.rs"]
 mod catalog_version;
+#[path = "support/deletion_vectors.rs"]
+mod deletion_vectors;
+#[path = "support/nested_schema.rs"]
+mod nested_schema;
 use uuid::Uuid;
 
 const PARQUET_FIELD_ID_META_KEY: &str = "PARQUET:field_id";

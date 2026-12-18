@@ -1420,19 +1420,90 @@ pub(crate) struct PlannedSchemaRow {
     schema_uuid: String,
     new_snapshot: i64,
     schema_name: String,
+    path: String,
+    parent_schema_id: Option<SchemaId>,
 }
 
 fn planned_schema_row(
     schema_id: i64,
     new_snapshot: i64,
     create: &CreateSchemaCommit,
+    parent: Option<&SchemaEntry>,
 ) -> PlannedSchemaRow {
+    let schema_uuid = crate::deterministic_catalog_uuid(schema_id);
+    // Sibling names repeat across parents, so a nested schema's directory is
+    // named by its UUID.
+    let path = match parent {
+        Some(_) => format!("{schema_uuid}/"),
+        None => format!("{}/", create.schema_name),
+    };
     PlannedSchemaRow {
         schema_id,
-        schema_uuid: crate::deterministic_catalog_uuid(schema_id),
+        schema_uuid,
         new_snapshot,
         schema_name: create.schema_name.clone(),
+        path,
+        parent_schema_id: parent.map(|parent| parent.schema_id),
     }
+}
+
+/// The name a new schema is addressed by: its own name after its parent's.
+fn new_schema_qualified_name(create: &CreateSchemaCommit, parent: Option<&SchemaEntry>) -> String {
+    match parent {
+        Some(parent) => format!("{}.{}", parent.schema_name, create.schema_name),
+        None => create.schema_name.clone(),
+    }
+}
+
+/// The change entry for creating a schema nested in `parent`.
+fn nested_schema_created_change(create: &CreateSchemaCommit, parent: &SchemaEntry) -> String {
+    format!(
+        "created_schema:{}.{}",
+        quoted_schema_path(parent),
+        crate::ducklake_quote_identifier(&create.schema_name)
+    )
+}
+
+fn quoted_schema_path(schema: &SchemaEntry) -> String {
+    schema
+        .schema_path
+        .iter()
+        .map(|name| crate::ducklake_quote_identifier(name))
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+/// Names a nested schema by its path in a `created_*` change entry.
+///
+/// The entry is planned from the dotted name the schema was addressed by,
+/// while DuckLake records one quoted identifier per path element.
+fn qualify_nested_schema_change(
+    changes_made: &mut String,
+    requested_schema: &str,
+    schema: &SchemaEntry,
+) {
+    if schema.schema_path.len() < 2 {
+        return;
+    }
+    let planned = format!(":{}.", crate::ducklake_quote_identifier(requested_schema));
+    let nested = format!(":{}.", quoted_schema_path(schema));
+    *changes_made = changes_made.replacen(&planned, &nested, 1);
+}
+
+/// `root` and every schema nested in it, outermost first.
+fn schema_subtree_ids(root: SchemaId, visible: &[SchemaEntry]) -> Vec<SchemaId> {
+    let mut subtree = vec![root];
+    let mut next = 0;
+    while next < subtree.len() {
+        let parent = subtree[next];
+        next += 1;
+        for schema in visible {
+            if schema.parent_schema_id == Some(parent) && !subtree.contains(&schema.schema_id) {
+                subtree.push(schema.schema_id);
+            }
+        }
+    }
+    subtree
 }
 
 #[derive(Debug, Clone)]
@@ -1753,6 +1824,12 @@ fn apply_drop_view_sync<'tx, O>(
 where
     O: SyncCatalogObjectCommitOps,
 {
+    if ops.table_exists(tx, "ducklake_view_column_tag")? {
+        ops.catalog_object_execute(
+            tx,
+            &crate::catalog_queries::close_view_column_tags(view_id, new_snapshot),
+        )?;
+    }
     ops.close_view(tx, view_id, new_snapshot)
 }
 
@@ -1767,13 +1844,21 @@ where
     O: AsyncCatalogObjectCommitOps<Tx> + Sync,
     Tx: Sync + ?Sized,
 {
+    if ops.table_exists(tx, "ducklake_view_column_tag").await? {
+        ops.catalog_object_execute(
+            tx,
+            &crate::catalog_queries::close_view_column_tags(view_id, new_snapshot),
+        )
+        .await?;
+    }
     ops.close_view(tx, view_id, new_snapshot).await
 }
 
 #[derive(Debug, Clone)]
 struct PlannedDropSchema {
     plan: crate::CatalogObjectMutationPlan,
-    schema_id: SchemaId,
+    /// The dropped schema followed by the schemas nested in it.
+    schema_ids: Vec<SchemaId>,
     snapshot: SnapshotId,
     table_ids: Vec<i64>,
     close_views: bool,
@@ -1782,17 +1867,36 @@ struct PlannedDropSchema {
 fn planned_drop_schema(
     drop: &DropSchemaCommit,
     ids: CommitSnapshotIds,
-    schema_id: SchemaId,
+    schema_ids: Vec<SchemaId>,
     snapshot: SnapshotId,
     table_ids: Vec<i64>,
     view_ids: &[i64],
     close_views: bool,
 ) -> Result<PlannedDropSchema> {
-    let plan =
+    let schema_id = schema_ids[0];
+    if !drop.cascade && schema_ids.len() > 1 {
+        return Err(StorageError::Backend(format!(
+            "DuckLake schema {} is not empty",
+            drop.schema_name
+        )));
+    }
+    let mut plan =
         plan_drop_schema_catalog_mutation(drop, catalog_ids(ids), schema_id, &table_ids, view_ids)?;
+    if schema_ids.len() > 1 {
+        let dropped_schemas = schema_ids
+            .iter()
+            .map(|schema_id| format!("dropped_schema:{}", schema_id.0))
+            .collect::<Vec<_>>()
+            .join(",");
+        plan.changes_made = plan.changes_made.replacen(
+            &format!("dropped_schema:{}", schema_id.0),
+            &dropped_schemas,
+            1,
+        );
+    }
     Ok(PlannedDropSchema {
         plan,
-        schema_id,
+        schema_ids,
         snapshot,
         table_ids,
         close_views,
@@ -1808,20 +1912,17 @@ fn apply_planned_drop_schema_sync<'tx, O>(
 where
     O: SyncCatalogObjectCommitOps,
 {
-    ops.close_schema(tx, planned.schema_id, planned.plan.new_snapshot)?;
-    ops.close_tables_for_schema(
-        tx,
-        planned.schema_id,
-        planned.snapshot,
-        planned.plan.new_snapshot,
-    )?;
-    if planned.close_views {
-        ops.close_views_for_schema(
-            tx,
-            planned.schema_id,
-            planned.snapshot,
-            planned.plan.new_snapshot,
-        )?;
+    for schema_id in &planned.schema_ids {
+        ops.close_schema(tx, *schema_id, planned.plan.new_snapshot)?;
+        ops.close_tables_for_schema(tx, *schema_id, planned.snapshot, planned.plan.new_snapshot)?;
+        if planned.close_views {
+            ops.close_views_for_schema(
+                tx,
+                *schema_id,
+                planned.snapshot,
+                planned.plan.new_snapshot,
+            )?;
+        }
     }
     for table_id in &planned.table_ids {
         ops.close_table_contents(tx, TableId(*table_id), planned.plan.new_snapshot)?;
@@ -1839,23 +1940,15 @@ where
     O: AsyncCatalogObjectCommitOps<Tx> + Sync,
     Tx: Sync + ?Sized,
 {
-    ops.close_schema(tx, planned.schema_id, planned.plan.new_snapshot)
-        .await?;
-    ops.close_tables_for_schema(
-        tx,
-        planned.schema_id,
-        planned.snapshot,
-        planned.plan.new_snapshot,
-    )
-    .await?;
-    if planned.close_views {
-        ops.close_views_for_schema(
-            tx,
-            planned.schema_id,
-            planned.snapshot,
-            planned.plan.new_snapshot,
-        )
-        .await?;
+    for schema_id in &planned.schema_ids {
+        ops.close_schema(tx, *schema_id, planned.plan.new_snapshot)
+            .await?;
+        ops.close_tables_for_schema(tx, *schema_id, planned.snapshot, planned.plan.new_snapshot)
+            .await?;
+        if planned.close_views {
+            ops.close_views_for_schema(tx, *schema_id, planned.snapshot, planned.plan.new_snapshot)
+                .await?;
+        }
     }
     for table_id in &planned.table_ids {
         ops.close_table_contents(tx, TableId(*table_id), planned.plan.new_snapshot)
@@ -2682,18 +2775,9 @@ pub(crate) trait SyncCatalogObjectCommitOps: SyncCommitOps {
         schema_name: &str,
         snapshot: SnapshotId,
     ) -> Result<Option<SchemaEntry>> {
-        let exact = self.catalog_object_query_schemas(
-            tx,
-            &crate::catalog_queries::visible_schema_exact(schema_name, snapshot),
-        )?;
-        if !exact.is_empty() {
-            return crate::catalog_queries::resolve_visible_schema(schema_name, exact, Vec::new());
-        }
-        let case_matches = self.catalog_object_query_schemas(
-            tx,
-            &crate::catalog_queries::visible_schema_case(schema_name, snapshot),
-        )?;
-        crate::catalog_queries::resolve_visible_schema(schema_name, Vec::new(), case_matches)
+        let visible = self
+            .catalog_object_query_schemas(tx, &crate::catalog_queries::visible_schemas(snapshot))?;
+        crate::catalog_queries::resolve_visible_schema(schema_name, visible)
     }
 
     fn visible_table(
@@ -2797,6 +2881,8 @@ pub(crate) trait SyncCatalogObjectCommitOps: SyncCommitOps {
                 schema.schema_uuid.clone(),
                 schema.new_snapshot,
                 &schema.schema_name,
+                &schema.path,
+                schema.parent_schema_id,
                 self.catalog_object_uuid_style(),
             ),
         )?;
@@ -2895,6 +2981,16 @@ pub(crate) trait SyncCatalogObjectCommitOps: SyncCommitOps {
         snapshot: SnapshotId,
         new_snapshot: i64,
     ) -> Result<()> {
+        if self.table_exists(tx, "ducklake_view_column_tag")? {
+            self.catalog_object_execute(
+                tx,
+                &crate::catalog_queries::close_view_column_tags_for_schema(
+                    schema_id,
+                    snapshot,
+                    new_snapshot,
+                ),
+            )?;
+        }
         self.catalog_object_execute(
             tx,
             &crate::catalog_queries::close_views_for_schema(schema_id, snapshot, new_snapshot),
@@ -3890,22 +3986,10 @@ pub(crate) trait AsyncCatalogObjectCommitOps<Tx: Sync + ?Sized>: AsyncCommitOps<
         schema_name: &str,
         snapshot: SnapshotId,
     ) -> Result<Option<SchemaEntry>> {
-        let exact = self
-            .catalog_object_query_schemas(
-                tx,
-                &crate::catalog_queries::visible_schema_exact(schema_name, snapshot),
-            )
+        let visible = self
+            .catalog_object_query_schemas(tx, &crate::catalog_queries::visible_schemas(snapshot))
             .await?;
-        if !exact.is_empty() {
-            return crate::catalog_queries::resolve_visible_schema(schema_name, exact, Vec::new());
-        }
-        let case_matches = self
-            .catalog_object_query_schemas(
-                tx,
-                &crate::catalog_queries::visible_schema_case(schema_name, snapshot),
-            )
-            .await?;
-        crate::catalog_queries::resolve_visible_schema(schema_name, Vec::new(), case_matches)
+        crate::catalog_queries::resolve_visible_schema(schema_name, visible)
     }
 
     async fn visible_table(
@@ -4019,6 +4103,8 @@ pub(crate) trait AsyncCatalogObjectCommitOps<Tx: Sync + ?Sized>: AsyncCommitOps<
                 schema.schema_uuid.clone(),
                 schema.new_snapshot,
                 &schema.schema_name,
+                &schema.path,
+                schema.parent_schema_id,
                 self.catalog_object_uuid_style(),
             ),
         )
@@ -4118,6 +4204,17 @@ pub(crate) trait AsyncCatalogObjectCommitOps<Tx: Sync + ?Sized>: AsyncCommitOps<
         snapshot: SnapshotId,
         new_snapshot: i64,
     ) -> Result<()> {
+        if self.table_exists(tx, "ducklake_view_column_tag").await? {
+            self.catalog_object_execute(
+                tx,
+                &crate::catalog_queries::close_view_column_tags_for_schema(
+                    schema_id,
+                    snapshot,
+                    new_snapshot,
+                ),
+            )
+            .await?;
+        }
         self.catalog_object_execute(
             tx,
             &crate::catalog_queries::close_views_for_schema(schema_id, snapshot, new_snapshot),
@@ -5074,13 +5171,24 @@ where
     require_catalog_table_exists("ducklake_schema", ops.table_exists(tx, "ducklake_schema")?)?;
     let ids = ops.latest_snapshot_ids(tx)?;
     let snapshot = SnapshotId(ids.snapshot_id);
+    let parent = match create.parent_schema.as_deref() {
+        Some(parent) => Some(require_schema(
+            ops.visible_schema(tx, parent, snapshot)?,
+            parent,
+        )?),
+        None => None,
+    };
+    let qualified_name = new_schema_qualified_name(create, parent.as_ref());
     ensure_schema_absent(
-        &create.schema_name,
-        ops.visible_schema(tx, &create.schema_name, snapshot)?,
+        &qualified_name,
+        ops.visible_schema(tx, &qualified_name, snapshot)?,
     )?;
-    let plan = plan_create_schema_catalog_mutation(create, catalog_ids(ids))?;
+    let mut plan = plan_create_schema_catalog_mutation(create, catalog_ids(ids))?;
+    if let Some(parent) = &parent {
+        plan.changes_made = nested_schema_created_change(create, parent);
+    }
     let schema_id = require_allocated_catalog_id(&plan, "CREATE SCHEMA", "schema")?;
-    let schema = planned_schema_row(schema_id, plan.new_snapshot, create);
+    let schema = planned_schema_row(schema_id, plan.new_snapshot, create, parent.as_ref());
     apply_create_schema_sync(ops, tx, &schema)?;
     finish_catalog_object_mutation_sync(ops, tx, &plan)
 }
@@ -5103,7 +5211,8 @@ where
         &create.table_name,
         snapshot,
     )?;
-    let plan = plan_create_table_catalog_mutation(create, catalog_ids(ids))?;
+    let mut plan = plan_create_table_catalog_mutation(create, catalog_ids(ids))?;
+    qualify_nested_schema_change(&mut plan.changes_made, &create.schema_name, &schema);
     let table_id = require_allocated_catalog_id(&plan, "CREATE TABLE", "table")?;
     let table = planned_table_insert(table_id, plan.new_snapshot, schema.schema_id, create);
     apply_create_table_sync(ops, tx, &table)?;
@@ -5134,8 +5243,13 @@ where
         "CREATE TABLE AS",
         append_files_have_partition_values(&create.files),
     )?;
-    let plan =
+    let mut plan =
         plan_create_table_with_files_commit(create, catalog_ids(ids), metadata_tables.table_stats)?;
+    qualify_nested_schema_change(
+        &mut plan.catalog.changes_made,
+        &create.create.schema_name,
+        &schema,
+    );
     let table = planned_table_insert(
         create.table_id.0,
         plan.catalog.new_snapshot,
@@ -5185,11 +5299,16 @@ where
         &create.create.table_name,
         snapshot,
     )?;
-    let plan = plan_create_table_with_inlined_data_commit(
+    let mut plan = plan_create_table_with_inlined_data_commit(
         create,
         catalog_ids(ids),
         ops.table_exists(tx, "ducklake_inlined_data_tables")?,
     )?;
+    qualify_nested_schema_change(
+        &mut plan.catalog.changes_made,
+        &create.create.schema_name,
+        &schema_entry,
+    );
     let table_schema = create_table_schema_from_commit(
         create.table_id,
         plan.catalog.new_snapshot,
@@ -5258,7 +5377,8 @@ where
         &create.view_name,
         snapshot,
     )?;
-    let plan = plan_create_view_catalog_mutation(create, catalog_ids(ids))?;
+    let mut plan = plan_create_view_catalog_mutation(create, catalog_ids(ids))?;
+    qualify_nested_schema_change(&mut plan.changes_made, &create.schema_name, &schema);
     let view_id = require_allocated_catalog_id(&plan, "CREATE VIEW", "view")?;
     let view = planned_view_row(view_id, plan.new_snapshot, schema.schema_id, create);
     apply_create_view_sync(ops, tx, &view)?;
@@ -5294,8 +5414,13 @@ where
     let ids = ops.latest_snapshot_ids(tx)?;
     let snapshot = SnapshotId(ids.snapshot_id);
     let facts = rename_table_facts_sync(ops, tx, rename, snapshot)?;
-    let plan =
+    let mut plan =
         plan_rename_table_catalog_mutation(rename, catalog_ids(ids), &facts.target_schema_name)?;
+    qualify_nested_schema_change(
+        &mut plan.changes_made,
+        &facts.target_schema_name,
+        &facts.target_schema,
+    );
     let renamed_table = planned_renamed_table_row(
         &facts.data_path,
         &facts.source_schema,
@@ -5346,13 +5471,21 @@ where
         ops.visible_schema(tx, &drop.schema_name, snapshot)?,
         &drop.schema_name,
     )?;
-    let table_ids = ops.visible_table_ids_for_schema(tx, schema.schema_id, snapshot)?;
-    let view_ids = ops.visible_view_ids_for_schema(tx, schema.schema_id, snapshot)?;
+    let schema_ids = schema_subtree_ids(
+        schema.schema_id,
+        &ops.catalog_object_query_schemas(tx, &crate::catalog_queries::visible_schemas(snapshot))?,
+    );
+    let mut table_ids = Vec::new();
+    let mut view_ids = Vec::new();
+    for schema_id in &schema_ids {
+        table_ids.extend(ops.visible_table_ids_for_schema(tx, *schema_id, snapshot)?);
+        view_ids.extend(ops.visible_view_ids_for_schema(tx, *schema_id, snapshot)?);
+    }
     let close_views = ops.table_exists(tx, "ducklake_view")?;
     let planned = planned_drop_schema(
         drop,
         ids,
-        schema.schema_id,
+        schema_ids,
         snapshot,
         table_ids,
         &view_ids,
@@ -5802,9 +5935,18 @@ where
     O: SyncColumnEvolutionCommitOps,
 {
     let active_rows = ops.active_column_refs(tx, add.table_id, snapshot)?;
+    let file_column_stats = ops.table_exists(tx, "ducklake_file_column_stats")?;
+    let max_column_id = ops
+        .column_query_active_refs(
+            tx,
+            &crate::catalog_queries::max_column_id_ref(add.table_id, file_column_stats),
+        )?
+        .first()
+        .map_or(0, |(column_id, _, _)| column_id.0);
     plan_add_columns_commit(
         add,
         catalog_ids(ids),
+        max_column_id,
         ops.table_id_exists(tx, add.table_id, snapshot)?,
         &active_rows,
         ops.table_exists(tx, "ducklake_table_column_stats")?,
@@ -5824,9 +5966,19 @@ where
     Tx: Sync + ?Sized,
 {
     let active_rows = ops.active_column_refs(tx, add.table_id, snapshot).await?;
+    let file_column_stats = ops.table_exists(tx, "ducklake_file_column_stats").await?;
+    let max_column_id = ops
+        .column_query_active_refs(
+            tx,
+            &crate::catalog_queries::max_column_id_ref(add.table_id, file_column_stats),
+        )
+        .await?
+        .first()
+        .map_or(0, |(column_id, _, _)| column_id.0);
     plan_add_columns_commit(
         add,
         catalog_ids(ids),
+        max_column_id,
         ops.table_id_exists(tx, add.table_id, snapshot).await?,
         &active_rows,
         ops.table_exists(tx, "ducklake_table_column_stats").await?,
@@ -6995,14 +7147,24 @@ where
     )?;
     let ids = ops.latest_snapshot_ids(tx).await?;
     let snapshot = SnapshotId(ids.snapshot_id);
+    let parent = match create.parent_schema.as_deref() {
+        Some(parent) => Some(require_schema(
+            ops.visible_schema(tx, parent, snapshot).await?,
+            parent,
+        )?),
+        None => None,
+    };
+    let qualified_name = new_schema_qualified_name(create, parent.as_ref());
     ensure_schema_absent(
-        &create.schema_name,
-        ops.visible_schema(tx, &create.schema_name, snapshot)
-            .await?,
+        &qualified_name,
+        ops.visible_schema(tx, &qualified_name, snapshot).await?,
     )?;
-    let plan = plan_create_schema_catalog_mutation(create, catalog_ids(ids))?;
+    let mut plan = plan_create_schema_catalog_mutation(create, catalog_ids(ids))?;
+    if let Some(parent) = &parent {
+        plan.changes_made = nested_schema_created_change(create, parent);
+    }
     let schema_id = require_allocated_catalog_id(&plan, "CREATE SCHEMA", "schema")?;
-    let schema = planned_schema_row(schema_id, plan.new_snapshot, create);
+    let schema = planned_schema_row(schema_id, plan.new_snapshot, create, parent.as_ref());
     apply_create_schema_async(ops, tx, &schema).await?;
     finish_catalog_object_mutation_async(ops, tx, &plan).await
 }
@@ -7027,7 +7189,8 @@ where
         snapshot,
     )
     .await?;
-    let plan = plan_create_table_catalog_mutation(create, catalog_ids(ids))?;
+    let mut plan = plan_create_table_catalog_mutation(create, catalog_ids(ids))?;
+    qualify_nested_schema_change(&mut plan.changes_made, &create.schema_name, &schema);
     let table_id = require_allocated_catalog_id(&plan, "CREATE TABLE", "table")?;
     let table = planned_table_insert(table_id, plan.new_snapshot, schema.schema_id, create);
     apply_create_table_async(ops, tx, &table).await?;
@@ -7061,8 +7224,13 @@ where
         append_files_have_partition_values(&create.files),
     )
     .await?;
-    let plan =
+    let mut plan =
         plan_create_table_with_files_commit(create, catalog_ids(ids), metadata_tables.table_stats)?;
+    qualify_nested_schema_change(
+        &mut plan.catalog.changes_made,
+        &create.create.schema_name,
+        &schema,
+    );
     let table = planned_table_insert(
         create.table_id.0,
         plan.catalog.new_snapshot,
@@ -7116,11 +7284,16 @@ where
         snapshot,
     )
     .await?;
-    let plan = plan_create_table_with_inlined_data_commit(
+    let mut plan = plan_create_table_with_inlined_data_commit(
         create,
         catalog_ids(ids),
         ops.table_exists(tx, "ducklake_inlined_data_tables").await?,
     )?;
+    qualify_nested_schema_change(
+        &mut plan.catalog.changes_made,
+        &create.create.schema_name,
+        &schema_entry,
+    );
     let table_schema = create_table_schema_from_commit(
         create.table_id,
         plan.catalog.new_snapshot,
@@ -7193,7 +7366,8 @@ where
         snapshot,
     )
     .await?;
-    let plan = plan_create_view_catalog_mutation(create, catalog_ids(ids))?;
+    let mut plan = plan_create_view_catalog_mutation(create, catalog_ids(ids))?;
+    qualify_nested_schema_change(&mut plan.changes_made, &create.schema_name, &schema);
     let view_id = require_allocated_catalog_id(&plan, "CREATE VIEW", "view")?;
     let view = planned_view_row(view_id, plan.new_snapshot, schema.schema_id, create);
     apply_create_view_async(ops, tx, &view).await?;
@@ -7231,8 +7405,13 @@ where
     let ids = ops.latest_snapshot_ids(tx).await?;
     let snapshot = SnapshotId(ids.snapshot_id);
     let facts = rename_table_facts_async(ops, tx, rename, snapshot).await?;
-    let plan =
+    let mut plan =
         plan_rename_table_catalog_mutation(rename, catalog_ids(ids), &facts.target_schema_name)?;
+    qualify_nested_schema_change(
+        &mut plan.changes_made,
+        &facts.target_schema_name,
+        &facts.target_schema,
+    );
     let renamed_table = planned_renamed_table_row(
         &facts.data_path,
         &facts.source_schema,
@@ -7286,17 +7465,28 @@ where
         ops.visible_schema(tx, &drop.schema_name, snapshot).await?,
         &drop.schema_name,
     )?;
-    let table_ids = ops
-        .visible_table_ids_for_schema(tx, schema.schema_id, snapshot)
-        .await?;
-    let view_ids = ops
-        .visible_view_ids_for_schema(tx, schema.schema_id, snapshot)
-        .await?;
+    let schema_ids = schema_subtree_ids(
+        schema.schema_id,
+        &ops.catalog_object_query_schemas(tx, &crate::catalog_queries::visible_schemas(snapshot))
+            .await?,
+    );
+    let mut table_ids = Vec::new();
+    let mut view_ids = Vec::new();
+    for schema_id in &schema_ids {
+        table_ids.extend(
+            ops.visible_table_ids_for_schema(tx, *schema_id, snapshot)
+                .await?,
+        );
+        view_ids.extend(
+            ops.visible_view_ids_for_schema(tx, *schema_id, snapshot)
+                .await?,
+        );
+    }
     let close_views = ops.table_exists(tx, "ducklake_view").await?;
     let planned = planned_drop_schema(
         drop,
         ids,
-        schema.schema_id,
+        schema_ids,
         snapshot,
         table_ids,
         &view_ids,

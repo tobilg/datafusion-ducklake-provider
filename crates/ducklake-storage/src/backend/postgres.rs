@@ -892,6 +892,7 @@ fn postgres_inlined_text_value(
         | ducklake_catalog::DuckLakeType::TimestampMs
         | ducklake_catalog::DuckLakeType::TimestampUs
         | ducklake_catalog::DuckLakeType::TimestampNs
+        | ducklake_catalog::DuckLakeType::TimestampTzNs
         | ducklake_catalog::DuckLakeType::TimestampTz
         | ducklake_catalog::DuckLakeType::TimeTz
         | ducklake_catalog::DuckLakeType::Interval
@@ -939,6 +940,7 @@ fn postgres_inlined_null_value(field: &SchemaField) -> Result<Box<dyn ToSql + Sy
         | ducklake_catalog::DuckLakeType::TimestampMs
         | ducklake_catalog::DuckLakeType::TimestampUs
         | ducklake_catalog::DuckLakeType::TimestampNs
+        | ducklake_catalog::DuckLakeType::TimestampTzNs
         | ducklake_catalog::DuckLakeType::TimestampTz
         | ducklake_catalog::DuckLakeType::TimeTz
         | ducklake_catalog::DuckLakeType::Interval

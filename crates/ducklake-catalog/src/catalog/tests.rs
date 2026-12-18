@@ -62,6 +62,8 @@ fn resolves_relative_paths_through_metadata_schema_and_table_paths() {
         schema_name: "main".into(),
         path: Some("schema-dir".into()),
         path_is_relative: true,
+        parent_schema_id: None,
+        schema_path: vec!["main".to_string()],
     };
     let table = TableEntry {
         table_id: TableId(1),
@@ -100,6 +102,8 @@ fn absolute_schema_or_file_paths_override_relative_bases() {
         schema_name: "main".into(),
         path: Some("/absolute-schema".into()),
         path_is_relative: false,
+        parent_schema_id: None,
+        schema_path: vec!["main".to_string()],
     };
     let table = TableEntry {
         table_id: TableId(1),
@@ -684,6 +688,8 @@ fn rejects_multiple_visible_delete_files_for_one_data_file() {
         schema_name: "main".into(),
         path: None,
         path_is_relative: true,
+        parent_schema_id: None,
+        schema_path: vec!["main".to_string()],
     };
     let table = TableEntry {
         table_id: TableId(1),

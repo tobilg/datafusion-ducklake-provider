@@ -106,14 +106,32 @@ pub(crate) fn schema_versions(table: TableId) -> ReadQuery<SchemaVersion> {
     }
 }
 
+/// The highest column id the table has ever used, or 0. With
+/// `file_column_stats`, ids that only file column statistics still name
+/// count too.
+pub(crate) fn max_column_id(table: TableId, file_column_stats: bool) -> ReadQuery<i64> {
+    ReadQuery {
+        sql: Cow::Borrowed(if file_column_stats {
+            "SELECT COALESCE(MAX(column_id), 0) FROM ( \
+             SELECT MAX(column_id) AS column_id FROM {ducklake_column} WHERE table_id = ?1 \
+             UNION ALL \
+             SELECT MAX(column_id) AS column_id FROM {ducklake_file_column_stats} \
+             WHERE table_id = ?1) AS column_ids"
+        } else {
+            "SELECT COALESCE(MAX(column_id), 0) FROM {ducklake_column} WHERE table_id = ?1"
+        }),
+        params: vec![table.0],
+        map: |row| row.get_i64(0),
+    }
+}
+
 pub(crate) fn schemas_at(snapshot: SnapshotId) -> ReadQuery<SchemaEntry> {
     ReadQuery {
-        sql: Cow::Borrowed(
-            "SELECT schema_id, {schema_uuid_as_text}, begin_snapshot, end_snapshot, schema_name, path, path_is_relative \
-             FROM {ducklake_schema} \
-             WHERE ?1 >= begin_snapshot AND (end_snapshot IS NULL OR ?1 < end_snapshot) \
-             ORDER BY schema_name",
-        ),
+        sql: Cow::Owned(format!(
+            "{} WHERE ?1 >= s.begin_snapshot AND (s.end_snapshot IS NULL OR ?1 < s.end_snapshot) \
+             ORDER BY s.schema_name",
+            crate::catalog_queries::SCHEMA_ROW_SELECT
+        )),
         params: vec![snapshot.0],
         map: schema_entry,
     }
@@ -204,13 +222,16 @@ pub(crate) fn schema_version(row: &dyn EmbeddedRow) -> Result<SchemaVersion> {
 }
 
 pub(crate) fn schema_entry(row: &dyn EmbeddedRow) -> Result<SchemaEntry> {
+    let schema_name = row.get_string(4)?;
     Ok(SchemaEntry {
         schema_id: SchemaId(row.get_i64(0)?),
         schema_uuid: row.get_string(1)?,
         validity: validity(row, 2, 3)?,
-        schema_name: row.get_string(4)?,
+        schema_path: vec![schema_name.clone()],
+        schema_name,
         path: row.get_opt_string(5)?,
         path_is_relative: row.get_bool(6)?,
+        parent_schema_id: row.get_opt_i64(7)?.map(SchemaId),
     })
 }
 

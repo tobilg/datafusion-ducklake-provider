@@ -477,6 +477,7 @@ fn inlined_scalar_duckdb_literal(field: &SchemaField, value: InlinedScalarValue)
             | DuckLakeType::TimestampMs
             | DuckLakeType::TimestampUs
             | DuckLakeType::TimestampNs
+            | DuckLakeType::TimestampTzNs
             | DuckLakeType::TimestampTz
             | DuckLakeType::TimeTz
             | DuckLakeType::Interval
@@ -530,7 +531,12 @@ pub(crate) enum InlinedColumnBuffer {
         values: Vec<Option<i64>>,
         timezone: Option<&'static str>,
     },
-    TimestampNanos(Vec<Option<i64>>),
+    TimestampNanos {
+        values: Vec<Option<i64>>,
+        timezone: Option<&'static str>,
+    },
+    /// A column of the `null` type: only the row count matters.
+    Null(usize),
     Interval(Vec<Option<arrow::datatypes::IntervalMonthDayNano>>),
     Binary(Vec<Option<Vec<u8>>>),
     Uuid(Vec<Option<[u8; 16]>>),
@@ -881,6 +887,7 @@ where
     D: InlinedSqlValueDecoder<V> + ?Sized,
 {
     match column {
+        InlinedColumnBuffer::Null(rows) => *rows += 1,
         InlinedColumnBuffer::Boolean(values) => values.push(decoder.decode_bool(value)?),
         InlinedColumnBuffer::Int8(values) => values.push(
             decoder
@@ -946,7 +953,7 @@ where
         InlinedColumnBuffer::TimestampMicros { values, .. } => {
             values.push(decoder.decode_timestamp(value, TimeUnit::Microsecond)?);
         }
-        InlinedColumnBuffer::TimestampNanos(values) => {
+        InlinedColumnBuffer::TimestampNanos { values, .. } => {
             values.push(decoder.decode_timestamp(value, TimeUnit::Nanosecond)?);
         }
         InlinedColumnBuffer::Interval(values) => values.push(decoder.decode_interval(value)?),
@@ -1005,6 +1012,7 @@ impl InlinedColumnBuffer {
             });
         }
         match &field.ducklake_type {
+            DuckLakeType::Null => Ok(Self::Null(0)),
             DuckLakeType::Boolean => Ok(Self::Boolean(Vec::new())),
             DuckLakeType::Int8 => Ok(Self::Int8(Vec::new())),
             DuckLakeType::Int16 => Ok(Self::Int16(Vec::new())),
@@ -1044,7 +1052,14 @@ impl InlinedColumnBuffer {
                 values: Vec::new(),
                 timezone: Some("UTC"),
             }),
-            DuckLakeType::TimestampNs => Ok(Self::TimestampNanos(Vec::new())),
+            DuckLakeType::TimestampNs => Ok(Self::TimestampNanos {
+                values: Vec::new(),
+                timezone: None,
+            }),
+            DuckLakeType::TimestampTzNs => Ok(Self::TimestampNanos {
+                values: Vec::new(),
+                timezone: Some("UTC"),
+            }),
             DuckLakeType::TimeTz => match dialect {
                 InlinedSqlDialect::Postgres => Ok(Self::Utf8HexBytes(Vec::new())),
                 _ => Ok(Self::Utf8(Vec::new())),
@@ -1066,6 +1081,7 @@ impl InlinedColumnBuffer {
 
     pub(crate) fn into_array(self) -> Result<ArrayRef> {
         let array: ArrayRef = match self {
+            Self::Null(rows) => std::sync::Arc::new(arrow::array::NullArray::new(rows)),
             Self::Boolean(values) => std::sync::Arc::new(BooleanArray::from(values)),
             Self::Int8(values) => std::sync::Arc::new(Int8Array::from(values)),
             Self::Int16(values) => std::sync::Arc::new(Int16Array::from(values)),
@@ -1111,8 +1127,12 @@ impl InlinedColumnBuffer {
                     None => std::sync::Arc::new(array),
                 }
             }
-            Self::TimestampNanos(values) => {
-                std::sync::Arc::new(TimestampNanosecondArray::from(values))
+            Self::TimestampNanos { values, timezone } => {
+                let array = TimestampNanosecondArray::from(values);
+                match timezone {
+                    Some(timezone) => std::sync::Arc::new(array.with_timezone(timezone)),
+                    None => std::sync::Arc::new(array),
+                }
             }
             Self::Interval(values) => std::sync::Arc::new(IntervalMonthDayNanoArray::from(values)),
             Self::Binary(values) => {
@@ -1418,6 +1438,10 @@ pub(crate) fn inlined_arrow_field_from_schema(field: &SchemaField) -> Result<Fie
         }
         DuckLakeType::TimestampTz => DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into())),
         DuckLakeType::TimestampNs => DataType::Timestamp(TimeUnit::Nanosecond, None),
+        DuckLakeType::TimestampTzNs => {
+            DataType::Timestamp(TimeUnit::Nanosecond, Some("UTC".into()))
+        }
+        DuckLakeType::Null => DataType::Null,
         DuckLakeType::TimeTz => DataType::Utf8,
         DuckLakeType::Interval => DataType::Interval(IntervalUnit::MonthDayNano),
         DuckLakeType::Varchar | DuckLakeType::Json => DataType::Utf8,
@@ -1582,6 +1606,7 @@ pub(crate) fn duckdb_literal_to_json(field: &SchemaField, raw: &str) -> Result<S
         | DuckLakeType::Timestamp
         | DuckLakeType::TimestampUs
         | DuckLakeType::TimestampNs
+        | DuckLakeType::TimestampTzNs
         | DuckLakeType::TimestampTz
         | DuckLakeType::Interval => Ok(json_string(&duckdb_unquote(raw))),
         DuckLakeType::Uuid => Ok(json_string(&hex_encode_bytes(&parse_uuid_bytes(
@@ -1594,6 +1619,7 @@ pub(crate) fn duckdb_literal_to_json(field: &SchemaField, raw: &str) -> Result<S
                 "DuckDB inlined literal",
             )?)))
         }
+        DuckLakeType::Null => Ok("null".into()),
         DuckLakeType::Unknown => Err(StorageError::Unsupported(format!(
             "Inlined DuckLake type {} is not supported",
             field.type_name
@@ -2499,6 +2525,7 @@ pub(crate) fn duckdb_inlined_value_needs_cast(field: &SchemaField) -> bool {
             | DuckLakeType::TimestampMs
             | DuckLakeType::TimestampUs
             | DuckLakeType::TimestampNs
+            | DuckLakeType::TimestampTzNs
             | DuckLakeType::TimestampTz
             | DuckLakeType::TimeTz
             | DuckLakeType::Interval
@@ -2539,6 +2566,7 @@ fn sqlite_inlined_column_type(field: &SchemaField) -> Result<String> {
         | DuckLakeType::TimestampMs
         | DuckLakeType::TimestampUs
         | DuckLakeType::TimestampNs
+        | DuckLakeType::TimestampTzNs
         | DuckLakeType::TimestampTz
         | DuckLakeType::TimeTz
         | DuckLakeType::Interval
@@ -2611,6 +2639,7 @@ fn postgres_inlined_column_type(field: &SchemaField) -> Result<String> {
         | DuckLakeType::TimestampMs
         | DuckLakeType::TimestampUs
         | DuckLakeType::TimestampNs
+        | DuckLakeType::TimestampTzNs
         | DuckLakeType::TimestampTz => Ok("VARCHAR".into()),
         DuckLakeType::Float32 => Ok("REAL".into()),
         DuckLakeType::Float64 => Ok("DOUBLE PRECISION".into()),
@@ -4278,12 +4307,12 @@ pub(crate) fn inlined_scalar_value(
                 context,
             )?))
         }
-        DuckLakeType::TimestampNs => {
+        DuckLakeType::TimestampNs | DuckLakeType::TimestampTzNs => {
             let array = typed_array::<TimestampNanosecondArray>(field, array)?;
             Ok(InlinedScalarValue::Text(crate::format_timestamp(
                 array.value(row),
                 TimeUnit::Nanosecond,
-                false,
+                matches!(field.ducklake_type, DuckLakeType::TimestampTzNs),
                 context,
             )?))
         }
