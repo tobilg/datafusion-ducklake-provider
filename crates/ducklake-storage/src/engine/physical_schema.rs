@@ -414,13 +414,16 @@ pub fn create_table_columns_from_arrow_schema(
     let mut columns = Vec::new();
     let mut next_column_id = 1_i64;
     for field in schema.fields() {
-        collect_create_table_column(field, None, &mut next_column_id, &mut columns)?;
+        collect_create_table_column(field, None, None, &mut next_column_id, &mut columns)?;
     }
     Ok(columns)
 }
 
+/// `name` replaces the name of the Arrow field: DuckLake names the element
+/// of a list `element`, where Arrow names it `item`.
 fn collect_create_table_column(
     field: &Field,
+    name: Option<&str>,
     parent_column: Option<ducklake_catalog::ColumnId>,
     next_column_id: &mut i64,
     columns: &mut Vec<CreateTableColumn>,
@@ -433,7 +436,7 @@ fn collect_create_table_column(
     columns.push(CreateTableColumn {
         column_id,
         column_order: column_id.0,
-        column_name: field.name().clone(),
+        column_name: name.map_or_else(|| field.name().clone(), str::to_string),
         column_type: if variant {
             "variant".to_string()
         } else {
@@ -449,14 +452,20 @@ fn collect_create_table_column(
     match field.data_type() {
         DataType::Struct(fields) => {
             for child in fields {
-                collect_create_table_column(child, Some(column_id), next_column_id, columns)?;
+                collect_create_table_column(child, None, Some(column_id), next_column_id, columns)?;
             }
         }
         DataType::List(child)
         | DataType::LargeList(child)
         | DataType::ListView(child)
         | DataType::LargeListView(child) => {
-            collect_create_table_column(child, Some(column_id), next_column_id, columns)?;
+            collect_create_table_column(
+                child,
+                Some("element"),
+                Some(column_id),
+                next_column_id,
+                columns,
+            )?;
         }
         DataType::Map(entries, _) => {
             let DataType::Struct(fields) = entries.data_type() else {
@@ -465,7 +474,7 @@ fn collect_create_table_column(
                 ));
             };
             for child in fields {
-                collect_create_table_column(child, Some(column_id), next_column_id, columns)?;
+                collect_create_table_column(child, None, Some(column_id), next_column_id, columns)?;
             }
         }
         _ => {}

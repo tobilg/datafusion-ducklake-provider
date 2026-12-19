@@ -61,6 +61,21 @@ pub(crate) fn null_variant_array(len: usize) -> ArrayRef {
     new_null_array(&variant_data_type(), len)
 }
 
+/// `len` copies of a string variant. DuckDB reads the default of a variant
+/// column, which DuckLake stores as text, as such a string.
+pub(crate) fn string_variant_array(text: &str, len: usize) -> Result<ArrayRef> {
+    let mut builder = VariantBuilder::new();
+    builder.append_value(text);
+    let (metadata_bytes, value_bytes) = builder.finish();
+    let mut metadata = BinaryViewBuilder::with_capacity(len);
+    let mut value = BinaryViewBuilder::with_capacity(len);
+    for _ in 0..len {
+        metadata.append_value(&metadata_bytes);
+        value.append_value(&value_bytes);
+    }
+    build_variant_struct(Arc::new(metadata.finish()), Arc::new(value.finish()), None)
+}
+
 /// Converts a variant in any supported form to the unshredded layout of
 /// [`variant_data_type`].
 pub(crate) fn canonical_variant_array(array: &ArrayRef) -> Result<ArrayRef> {

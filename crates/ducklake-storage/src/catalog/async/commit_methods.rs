@@ -574,6 +574,43 @@ where
     query_with_table_path(sql, data_path).await
 }
 
+/// The live data reads of a table data commit, through its executor.
+struct ExecLiveValueReads<'a, E: ?Sized, Tx: ?Sized> {
+    exec: &'a E,
+    tx: &'a Tx,
+}
+
+#[async_trait]
+impl<E, Tx> crate::stats_engine::AsyncLiveValueReads for ExecLiveValueReads<'_, E, Tx>
+where
+    E: AsyncCatalogQueryCommitExecutor<Tx> + Sync + ?Sized,
+    Tx: Sync + ?Sized,
+{
+    async fn table_exists(&self, table_name: &str) -> crate::Result<bool> {
+        self.exec
+            .exec_catalog_table_exists(self.tx, table_name)
+            .await
+    }
+
+    async fn query_ids(
+        &self,
+        query: crate::catalog_queries::CatalogQuery,
+    ) -> crate::Result<Vec<Option<i64>>> {
+        self.exec
+            .exec_catalog_query(self.tx, &query, crate::catalog_queries::opt_i64_value)
+            .await
+    }
+
+    async fn query_strings(
+        &self,
+        query: crate::catalog_queries::CatalogQuery,
+    ) -> crate::Result<Vec<String>> {
+        self.exec
+            .exec_catalog_query(self.tx, &query, crate::catalog_queries::string_value)
+            .await
+    }
+}
+
 #[async_trait]
 pub(crate) trait AsyncTableDataCommitExecutor<Tx: Sync + ?Sized>:
     AsyncCatalogQueryCommitExecutor<Tx>
@@ -657,6 +694,7 @@ pub(crate) trait AsyncTableDataCommitExecutor<Tx: Sync + ?Sized>:
                     .await
             },
             |stats| async move { self.exec_upsert_table_column_stats(tx, stats).await },
+            ExecLiveValueReads { exec: self, tx },
             table_id,
             latest_snapshot,
             files,

@@ -69,13 +69,17 @@ fn append_inlining_of_variant_columns_follows_the_catalog() {
     assert!(append_inlining_supported_by_provider(&schema, true));
     assert!(!append_inlining_supported_by_provider(&schema, false));
 
-    // A variant inside a nested column is never inlined.
+    // So is a variant inside a nested column.
     let mut nested = test_schema_field(1, "items", DuckLakeType::List);
     nested
         .children
         .push(test_schema_field(2, "item", DuckLakeType::Variant));
     let nested_schema = test_table_schema(vec![nested]);
-    assert!(!append_inlining_supported_by_provider(&nested_schema, true));
+    assert!(append_inlining_supported_by_provider(&nested_schema, true));
+    assert!(!append_inlining_supported_by_provider(
+        &nested_schema,
+        false
+    ));
 }
 
 #[test]
@@ -800,4 +804,44 @@ fn narrowing_file_read_casts_round_half_away_from_zero_like_duckdb() {
         .downcast_ref::<TimestampNanosecondArray>()
         .unwrap();
     assert_eq!(widened.value(0), -500_000_000);
+}
+
+#[test]
+fn finds_nul_strings_inside_nested_columns_only() {
+    use datafusion::arrow::array::{Int32Array, StructArray};
+    use datafusion::arrow::datatypes::Fields;
+    let top_level = Arc::new(StringArray::from(vec!["a\0b"])) as ArrayRef;
+    let fields = Fields::from(vec![Field::new("s", DataType::Utf8, true)]);
+    let nested = |text: &str| {
+        Arc::new(StructArray::new(
+            fields.clone(),
+            vec![Arc::new(StringArray::from(vec![text])) as ArrayRef],
+            None,
+        )) as ArrayRef
+    };
+    let batch = |columns: Vec<ArrayRef>| {
+        let schema = Schema::new(
+            columns
+                .iter()
+                .enumerate()
+                .map(|(idx, column)| {
+                    Field::new(format!("c{idx}"), column.data_type().clone(), true)
+                })
+                .collect::<Vec<_>>(),
+        );
+        RecordBatch::try_new(Arc::new(schema), columns).unwrap()
+    };
+    let ids = Arc::new(Int32Array::from(vec![1])) as ArrayRef;
+    assert!(!batch_has_nested_nul_string(&batch(vec![
+        ids.clone(),
+        top_level
+    ])));
+    assert!(!batch_has_nested_nul_string(&batch(vec![
+        ids.clone(),
+        nested("ab")
+    ])));
+    assert!(batch_has_nested_nul_string(&batch(vec![
+        ids,
+        nested("a\0b")
+    ])));
 }

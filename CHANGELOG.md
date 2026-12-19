@@ -18,9 +18,10 @@ The Rust crates follow semantic versioning. The project is licensed under MIT.
   reserved, and inlined data tables use the `_ducklake_row_id`,
   `_ducklake_begin_snapshot` and `_ducklake_end_snapshot` system columns.
 - In `1.1` catalogs, data files and Parquet delete files record their
-  `row_group_count`, and file and table column statistics record
-  `min_is_exact` and `max_is_exact`. `AppendFile`, `DeleteFileCommit`,
-  `FileColumnStats` and `TableColumnStats` gain the matching fields.
+  `row_group_count`, files registered with `ducklake_add_data_files`
+  included, and file and table column statistics record `min_is_exact` and
+  `max_is_exact`. `AppendFile`, `DeleteFileCommit`, `FileColumnStats` and
+  `TableColumnStats` gain the matching fields.
 - Added nested schemas for `1.1` catalogs. `CREATE SCHEMA lake.sales.europe`
   creates schema `europe` in schema `sales`, and its tables are addressed as
   `lake.sales.europe.orders`. To DataFusion a nested schema is one schema
@@ -28,7 +29,8 @@ The Rust crates follow semantic versioning. The project is licensed under MIT.
   has nested schemas needs `CASCADE`. `SchemaEntry` gains `parent_schema_id`
   and `schema_path`, and `CreateSchemaCommit` gains `parent_schema`.
 - Added the `timestamptz_ns` and `null` column types for `1.1` catalogs
-  (`TIMESTAMPTZ_NS` and `"NULL"` in `ALTER TABLE ... ADD COLUMN`).
+  (`TIMESTAMPTZ_NS` and `"NULL"` in `ALTER TABLE ... ADD COLUMN`). Inlined
+  rows of these types are read from every backend.
 - Added the `epoch_year`, `epoch_month`, `epoch_day` and `epoch_hour`
   partition transforms for `1.1` catalogs.
 - Added DuckLake `variant` columns through `datafusion-variant`, behind the
@@ -39,12 +41,34 @@ The Rust crates follow semantic versioning. The project is licensed under MIT.
   them, with `ducklake_file_variant_stats` rows and `extra_stats`, and
   filters on `variant_get` and `v:field` paths skip data files by those
   stats. Rows are inlined natively in DuckDB-file and Quack catalogs and as
-  Parquet Variant bytes in SQLite and Postgres `1.1` catalogs.
+  Parquet Variant bytes in SQLite and Postgres `1.1` catalogs; variants
+  inside lists, structs and maps are inlined too, and, as in DuckDB, cannot
+  be written to data files. A variant column default is read and written as
+  a string variant, as DuckDB does. `MAP(K, VARIANT)` column types keep the
+  variant, and an element of a list of variants (`l[1]`) is a variant.
   `DuckLakeSessionContext` registers the `datafusion-variant` functions, and
   `register_ducklake_variant_support` registers them in a plain
   `SessionContext`. `CatalogBackend` gains `inlines_variant_natively`.
 - Float and double column statistics are now written as DuckDB writes them,
   such as `0.0`, `2.5` and `1e+20`.
+- Column statistics now follow DuckDB more closely: struct, list and map
+  columns get no stats of their own, only their leaf fields do; a table
+  minimum or maximum with a NUL byte is stored as unknown; and a bound
+  unknown beside a known one stays unknown. When a table's bounds are all
+  unknown, the next write decides from the rows the table holds whether
+  they can be known again, as DuckDB does.
+- Inserts now give the columns they leave out the column's literal default
+  instead of NULL. Expression defaults still give NULL.
+- `CREATE TABLE` names the element of a list column `element`, as DuckDB
+  does, instead of Arrow's `item`.
+- Structs, lists and maps are now inlined when the inlining limit is given
+  at `ATTACH` (`DATA_INLINING_ROW_LIMIT`), which failed before.
+- A PostgreSQL catalog now stores a stats bound with a NUL byte as unknown,
+  and writes a struct, list or map holding a string with a NUL byte to a
+  data file instead of inlining it, as DuckDB does. `CatalogBackend` gains
+  `inlined_nested_values_hold_nul`.
+- `scripts/prepare-release.py` also takes release notes under an undated
+  `## X.Y.Z` heading.
 - Added `COMMENT ON COLUMN` for view columns on SQLite-backed `1.1` catalogs.
 - Deletion vector (Puffin) files that hold the deletes of several snapshots
   are now read, and flushing inlined deletes of several snapshots writes one

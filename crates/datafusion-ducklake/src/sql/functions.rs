@@ -2202,6 +2202,17 @@ async fn ducklake_add_data_files(
     let builder = ParquetRecordBatchReaderBuilder::try_new(bytes::Bytes::from(parquet_bytes))
         .map_err(|err| DataFusionError::External(Box::new(err)))?;
     let record_count = builder.metadata().file_metadata().num_rows();
+    // DuckLake 1.1 catalogs record how many row groups the file has.
+    let records_row_group_count = backend
+        .metadata()
+        .await
+        .map_err(ducklake_storage_to_df_err)?
+        .format_version()
+        .is_ok_and(|version| version.supports_v1_1_metadata());
+    let row_group_count = records_row_group_count
+        .then(|| i64::try_from(builder.metadata().num_row_groups()))
+        .transpose()
+        .map_err(|_| DataFusionError::Execution("Parquet row group count is out of range".into()))?;
     ducklake_validate_added_parquet_schema(
         &plan.schema,
         builder.schema().as_ref(),
@@ -2228,7 +2239,7 @@ async fn ducklake_add_data_files(
         encryption_key: None,
         mapping_id: None,
         partial_max: None,
-        row_group_count: None,
+        row_group_count,
     };
     backend
         .commit_append_files(vec![file])

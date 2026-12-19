@@ -445,6 +445,18 @@ fn duckdb_inlined_insert_placeholder(field: &SchemaField) -> Result<String> {
     if matches!(field.ducklake_type, ducklake_catalog::DuckLakeType::Variant) {
         return Ok("variant_bytes_to_variant(CAST(? AS BLOB))".into());
     }
+    if matches!(
+        field.ducklake_type,
+        ducklake_catalog::DuckLakeType::Struct
+            | ducklake_catalog::DuckLakeType::List
+            | ducklake_catalog::DuckLakeType::Map
+    ) {
+        return crate::inlined_values::duckdb_nested_inlined_value_expr(
+            "?",
+            field,
+            InlinedSqlDialect::DuckDbFile,
+        );
+    }
     if duckdb_inlined_value_needs_cast(field) {
         Ok(format!(
             "CAST(? AS {})",

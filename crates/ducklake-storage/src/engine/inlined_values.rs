@@ -490,8 +490,29 @@ fn inlined_scalar_duckdb_literal(field: &SchemaField, value: InlinedScalarValue)
                 )));
             }
         },
+        // DuckDB writes a variant inside a nested value as blob text.
+        InlinedScalarValue::Bytes(value)
+            if matches!(field.ducklake_type, DuckLakeType::Variant) =>
+        {
+            sql_string_literal(&nested_duckdb_blob_text(&value))
+        }
         InlinedScalarValue::Bytes(value) => sql_string_literal(&hex_encode_bytes(&value)),
     })
+}
+
+/// Bytes as DuckDB renders a BLOB inside a nested value: printable ASCII
+/// as is, every other byte as a `\\xHH` escape. The backslash is doubled
+/// because a nested literal escapes it.
+fn nested_duckdb_blob_text(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len() * 5);
+    for &byte in bytes {
+        if (0x20..=0x7e).contains(&byte) && !matches!(byte, b'\\' | b'\'' | b'"') {
+            text.push(char::from(byte));
+        } else {
+            text.push_str(&format!("\\\\x{byte:02X}"));
+        }
+    }
+    text
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2754,30 +2775,15 @@ fn validate_inlined_write_field<T>(field: &SchemaField, validate_type: &mut T) -
 where
     T: FnMut(&SchemaField) -> Result<()>,
 {
-    validate_inlined_write_field_at(field, false, validate_type)
-}
-
-fn validate_inlined_write_field_at<T>(
-    field: &SchemaField,
-    nested: bool,
-    validate_type: &mut T,
-) -> Result<()>
-where
-    T: FnMut(&SchemaField) -> Result<()>,
-{
     match field.ducklake_type {
         DuckLakeType::Geometry => Err(StorageError::Unsupported(
             "Inlined append writes do not support DuckLake GEOMETRY columns".into(),
-        )),
-        DuckLakeType::Variant if nested => Err(StorageError::Unsupported(
-            "Inlined append writes do not support DuckLake VARIANT values inside nested columns"
-                .into(),
         )),
         DuckLakeType::Struct | DuckLakeType::List | DuckLakeType::Map => {
             validate_nested_field_shape(field)?;
             validate_type(field)?;
             for child in &field.children {
-                validate_inlined_write_field_at(child, true, validate_type)?;
+                validate_inlined_write_field(child, validate_type)?;
             }
             Ok(())
         }
@@ -3138,6 +3144,109 @@ fn duckdb_variant_bytes_expr(expr: &str, field: &SchemaField, depth: usize) -> R
                 "CASE WHEN {expr} IS NULL THEN NULL ELSE map({}, {}) END",
                 duckdb_variant_bytes_expr(&keys, &list(key), depth)?,
                 duckdb_variant_bytes_expr(&values, &list(value), depth)?
+            ))
+        }
+        ref other => Err(StorageError::Unsupported(format!(
+            "Inlined DuckLake VARIANT inside {other} is not supported"
+        ))),
+    }
+}
+
+/// A DuckDB expression for a nested value given as `literal`, its DuckDB
+/// nested-literal text, typed like the inlined column of `field`. A
+/// variant inside it is read from the blob text of its Parquet Variant
+/// encoding. `literal` is evaluated once, so it can be a parameter.
+#[cfg(any(feature = "duckdb", feature = "quack", test))]
+pub(crate) fn duckdb_nested_inlined_value_expr(
+    literal: &str,
+    field: &SchemaField,
+    dialect: InlinedSqlDialect,
+) -> Result<String> {
+    if !field_contains_variant(field) {
+        return Ok(format!(
+            "CAST({literal} AS {})",
+            inlined_column_type(field, dialect)?
+        ));
+    }
+    let bytes_type = inlined_column_type(&variant_as_blob(field), dialect)?;
+    let value = "__ducklake_value";
+    Ok(format!(
+        "list_transform([CAST({literal} AS {bytes_type})], lambda {value}: {})[1]",
+        duckdb_variant_from_bytes_expr(value, field, 0)?
+    ))
+}
+
+/// `field` with BLOB in place of each VARIANT.
+#[cfg(any(feature = "duckdb", feature = "quack", test))]
+fn variant_as_blob(field: &SchemaField) -> SchemaField {
+    let ducklake_type = match field.ducklake_type {
+        DuckLakeType::Variant => DuckLakeType::Blob,
+        ref other => other.clone(),
+    };
+    SchemaField {
+        ducklake_type,
+        children: field.children.iter().map(variant_as_blob).collect(),
+        ..field.clone()
+    }
+}
+
+/// The inverse of [`duckdb_variant_bytes_expr`]: a DuckDB expression that
+/// replaces the bytes of each Parquet Variant in `expr` with a VARIANT.
+#[cfg(any(feature = "duckdb", feature = "quack", test))]
+fn duckdb_variant_from_bytes_expr(expr: &str, field: &SchemaField, depth: usize) -> Result<String> {
+    if !field_contains_variant(field) {
+        return Ok(expr.to_string());
+    }
+    match field.ducklake_type {
+        DuckLakeType::Variant => Ok(format!("variant_bytes_to_variant({expr})")),
+        DuckLakeType::List => {
+            let element = format!("__ducklake_element_{depth}");
+            let child = field.children.first().ok_or_else(|| {
+                StorageError::Backend(format!("DuckLake list field {} has no child", field.name))
+            })?;
+            Ok(format!(
+                "list_transform({expr}, lambda {element}: {})",
+                duckdb_variant_from_bytes_expr(&element, child, depth + 1)?
+            ))
+        }
+        DuckLakeType::Struct => {
+            let mut children = Vec::with_capacity(field.children.len());
+            for child in &field.children {
+                let name = sql_string_literal(&child.name);
+                children.push(format!(
+                    "{name}: {}",
+                    duckdb_variant_from_bytes_expr(
+                        &format!("struct_extract({expr}, {name})"),
+                        child,
+                        depth
+                    )?
+                ));
+            }
+            Ok(format!(
+                "CASE WHEN {expr} IS NULL THEN NULL ELSE {{{}}} END",
+                children.join(", ")
+            ))
+        }
+        DuckLakeType::Map => {
+            let [key, value] = field.children.as_slice() else {
+                return Err(StorageError::Backend(format!(
+                    "DuckLake map field {} must have key and value children",
+                    field.name
+                )));
+            };
+            let list = |child: &SchemaField| SchemaField {
+                ducklake_type: DuckLakeType::List,
+                children: vec![child.clone()],
+                ..child.clone()
+            };
+            Ok(format!(
+                "CASE WHEN {expr} IS NULL THEN NULL ELSE map({}, {}) END",
+                duckdb_variant_from_bytes_expr(&format!("map_keys({expr})"), &list(key), depth)?,
+                duckdb_variant_from_bytes_expr(
+                    &format!("map_values({expr})"),
+                    &list(value),
+                    depth
+                )?
             ))
         }
         ref other => Err(StorageError::Unsupported(format!(

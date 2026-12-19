@@ -1629,12 +1629,22 @@ fn quack_inlined_sql_value(field: &SchemaField, array: &dyn Array, row: usize) -
         field.ducklake_type,
         DuckLakeType::Struct | DuckLakeType::List | DuckLakeType::Map
     ) {
-        return crate::inlined_values::inlined_duckdb_literal_value(
+        if array.is_null(row) {
+            return Ok("NULL".into());
+        }
+        let literal = crate::inlined_values::inlined_duckdb_literal_value(
             field,
             array,
             row,
             "Quack inlined append",
             crate::inlined_values::InlinedIntervalFormat::MicrosecondsOnly("Quack"),
+        )?;
+        // The nested literal is text that DuckDB casts to the column type;
+        // a map literal is no SQL expression of its own.
+        return crate::inlined_values::duckdb_nested_inlined_value_expr(
+            &sql_string_literal(&literal),
+            field,
+            InlinedSqlDialect::Quack,
         );
     }
     crate::inlined_values::encode_inlined_scalar_value(

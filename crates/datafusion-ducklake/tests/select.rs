@@ -69,6 +69,8 @@ mod catalog_version;
 mod deletion_vectors;
 #[path = "support/nested_schema.rs"]
 mod nested_schema;
+#[path = "support/table_bounds.rs"]
+mod table_bounds;
 #[cfg(feature = "variant")]
 #[path = "support/variant.rs"]
 mod variant;
@@ -20066,10 +20068,8 @@ async fn insert_into_writes_struct_leaf_stats_used_for_pruning() {
     };
     assert_eq!(
         appended_stats,
-        vec![
-            (2, Some(3), Some(0), None, None),
-            (3, Some(2), Some(1), Some("10".into()), Some("30".into())),
-        ]
+        // Like DuckDB, the struct column has no stats of its own.
+        vec![(3, Some(2), Some(1), Some("10".into()), Some("30".into()))]
     );
 
     let data_path: String = conn
@@ -20126,10 +20126,8 @@ async fn insert_into_writes_list_element_stats_used_for_pruning() {
     let appended_stats = file_stats_rows(&conn, 10);
     assert_eq!(
         appended_stats,
-        vec![
-            (1, Some(2), Some(0), None, None),
-            (2, Some(2), Some(1), Some("10".into()), Some("30".into())),
-        ]
+        // Like DuckDB, the list column has no stats of its own.
+        vec![(2, Some(2), Some(1), Some("10".into()), Some("30".into()))]
     );
     remove_appended_file(&conn);
 
@@ -20174,8 +20172,8 @@ async fn insert_into_writes_map_child_stats_used_for_pruning() {
     let appended_stats = file_stats_rows(&conn, 10);
     assert_eq!(
         appended_stats,
+        // Like DuckDB, the map column has no stats of its own.
         vec![
-            (1, Some(2), Some(0), None, None),
             (2, Some(3), Some(0), Some("a".into()), Some("c".into())),
             (3, Some(2), Some(1), Some("10".into()), Some("30".into())),
         ]

@@ -27,6 +27,9 @@ pub(crate) enum CatalogParam {
     String(String),
     OptI64(Option<i64>),
     OptString(Option<String>),
+    /// A min or max of column stats. A backend that cannot store the text,
+    /// such as PostgreSQL with a NUL byte, stores NULL, an unknown bound.
+    StatsBound(Option<String>),
     OptBool(Option<bool>),
     Bool(bool),
 }
@@ -482,8 +485,8 @@ pub(crate) fn insert_file_column_stats(stats: &FileColumnStats) -> CatalogQuery 
             CatalogParam::OptI64(stats.column_size_bytes),
             CatalogParam::OptI64(stats.value_count),
             CatalogParam::OptI64(stats.null_count),
-            CatalogParam::OptString(stats.min_value.clone()),
-            CatalogParam::OptString(stats.max_value.clone()),
+            CatalogParam::StatsBound(stats.min_value.clone()),
+            CatalogParam::StatsBound(stats.max_value.clone()),
             CatalogParam::OptBool(stats.contains_nan),
             CatalogParam::OptString(stats.extra_stats.clone()),
         ],
@@ -508,8 +511,8 @@ pub(crate) fn insert_file_variant_stats(stats: &FileVariantStats) -> CatalogQuer
             CatalogParam::OptI64(stats.column_size_bytes),
             CatalogParam::OptI64(stats.value_count),
             CatalogParam::OptI64(stats.null_count),
-            CatalogParam::OptString(stats.min_value.clone()),
-            CatalogParam::OptString(stats.max_value.clone()),
+            CatalogParam::StatsBound(stats.min_value.clone()),
+            CatalogParam::StatsBound(stats.max_value.clone()),
             CatalogParam::OptBool(stats.contains_nan),
             CatalogParam::OptString(stats.extra_stats.clone()),
         ],
@@ -1052,10 +1055,12 @@ pub(crate) fn update_table_column_stats(stats: &TableColumnStats) -> CatalogQuer
     // sides read the row as it was before the update.
     let exactness = if table_column_stats_record_exactness(stats) {
         // The casts give Postgres one type for each bound parameter.
-        ", min_is_exact = CASE WHEN CAST(?5 AS VARCHAR) IS NULL THEN NULL \
+        // A bound written as NULL takes its own exactness: NULL for an
+        // unknown bound, that of a bound withheld for a NUL byte.
+        ", min_is_exact = CASE WHEN CAST(?5 AS VARCHAR) IS NULL THEN ?8 \
                                WHEN min_value = CAST(?5 AS VARCHAR) THEN min_is_exact \
                                ELSE ?8 END, \
-           max_is_exact = CASE WHEN CAST(?6 AS VARCHAR) IS NULL THEN NULL \
+           max_is_exact = CASE WHEN CAST(?6 AS VARCHAR) IS NULL THEN ?9 \
                                WHEN max_value = CAST(?6 AS VARCHAR) THEN max_is_exact \
                                ELSE ?9 END"
     } else {
@@ -1107,10 +1112,16 @@ fn table_column_stats_base_params(stats: &TableColumnStats) -> Vec<CatalogParam>
         stats.column_id.0.into(),
         CatalogParam::OptBool(stats.contains_null),
         CatalogParam::OptBool(stats.contains_nan),
-        CatalogParam::OptString(stats.min_value.clone()),
-        CatalogParam::OptString(stats.max_value.clone()),
+        CatalogParam::OptString(written_table_bound(&stats.min_value)),
+        CatalogParam::OptString(written_table_bound(&stats.max_value)),
         CatalogParam::OptString(stats.extra_stats.clone()),
     ]
+}
+
+/// The table-level bound as written: DuckDB writes a bound that contains a
+/// NUL byte as NULL, and keeps its exactness.
+fn written_table_bound(bound: &Option<String>) -> Option<String> {
+    bound.clone().filter(|bound| !bound.contains('\0'))
 }
 
 pub(crate) fn update_schema_versions_begin_after(
@@ -2164,6 +2175,7 @@ fn render_table_refs(sql: &str, style: TableRefStyle<'_>) -> String {
         TableRefStyle::PostgresQualified(_) => format!("{name}::TEXT"),
     };
 
+    let sql = render_inlined_data_table_refs(sql, &table);
     sql.replace("{ducklake_metadata}", &table("ducklake_metadata"))
         .replace("{ducklake_schema}", &table("ducklake_schema"))
         .replace("{ducklake_column}", &table("ducklake_column"))
@@ -2228,6 +2240,194 @@ fn render_table_refs(sql: &str, style: TableRefStyle<'_>) -> String {
         .replace("{view_uuid_as_text}", &uuid_col("view_uuid"))
 }
 
+/// Renders `{ducklake_inlined_data_<table>_<version>}` placeholders, which
+/// name an inlined data table like the fixed catalog tables.
+fn render_inlined_data_table_refs(sql: &str, table: &dyn Fn(&str) -> String) -> String {
+    const PREFIX: &str = "{ducklake_inlined_data_";
+    let mut out = String::with_capacity(sql.len());
+    let mut rest = sql;
+    while let Some(start) = rest.find(PREFIX) {
+        let name_start = start + 1;
+        let Some(length) = rest[name_start..].find('}') else {
+            break;
+        };
+        let name = &rest[name_start..name_start + length];
+        if !name
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+        {
+            out.push_str(&rest[..name_start]);
+            rest = &rest[name_start..];
+            continue;
+        }
+        out.push_str(&rest[..start]);
+        out.push_str(&table(name));
+        rest = &rest[name_start + length + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The name of the inlined data table of `table_id` at `schema_version`.
+pub(crate) fn inlined_data_table_for_version(table_id: TableId, schema_version: i64) -> String {
+    format!("ducklake_inlined_data_{}_{schema_version}", table_id.0)
+}
+
+/// Columns of `column_ids` that a data file of `table_id` live at
+/// `snapshot` holds a value of, as DuckDB finds them: files whose stats
+/// count values (or do not count them), files without stats of a column
+/// written after it was added, and files written before a column whose
+/// initial default is not NULL.
+pub(crate) fn columns_with_file_values(
+    table_id: TableId,
+    column_ids: &[ColumnId],
+    snapshot: SnapshotId,
+) -> CatalogQuery {
+    let ids = column_id_list(column_ids);
+    let live = "f.begin_snapshot <= ?2 AND (f.end_snapshot IS NULL OR f.end_snapshot > ?2)";
+    CatalogQuery::new(
+        format!(
+            "SELECT s.column_id \
+             FROM {{ducklake_file_column_stats}} s \
+             JOIN {{ducklake_data_file}} f ON f.data_file_id = s.data_file_id AND {live} \
+             WHERE s.table_id = ?1 AND s.column_id IN ({ids}) \
+               AND (s.value_count IS NULL OR s.value_count > 0) \
+             UNION \
+             SELECT c.column_id \
+             FROM {{ducklake_column}} c \
+             JOIN {{ducklake_data_file}} f ON f.table_id = c.table_id AND {live} \
+             WHERE c.table_id = ?1 AND c.column_id IN ({ids}) AND ( \
+               (c.initial_default IS NOT NULL \
+                AND COALESCE(f.partial_max, f.begin_snapshot) < c.begin_snapshot) \
+               OR (NOT EXISTS ( \
+                     SELECT 1 FROM {{ducklake_file_column_stats}} s \
+                     WHERE s.data_file_id = f.data_file_id AND s.column_id = c.column_id) \
+                   AND COALESCE(f.partial_max, f.begin_snapshot) >= ( \
+                     SELECT MIN(first.begin_snapshot) FROM {{ducklake_column}} first \
+                     WHERE first.table_id = c.table_id AND first.column_id = c.column_id)))"
+        ),
+        vec![table_id.0.into(), snapshot.0.into()],
+    )
+}
+
+/// The schema versions of the inlined data tables of `table_id`.
+pub(crate) fn inlined_data_schema_versions(table_id: TableId) -> CatalogQuery {
+    CatalogQuery::new(
+        "SELECT schema_version FROM {ducklake_inlined_data_tables} WHERE table_id = ?1",
+        vec![table_id.0.into()],
+    )
+}
+
+/// The snapshot `table_id` changed to `schema_version` in, when recorded.
+pub(crate) fn recorded_schema_version_begin(
+    table_id: TableId,
+    schema_version: i64,
+) -> CatalogQuery {
+    CatalogQuery::new(
+        "SELECT MIN(begin_snapshot) FROM {ducklake_schema_versions} \
+         WHERE table_id = ?1 AND schema_version = ?2",
+        vec![table_id.0.into(), schema_version.into()],
+    )
+}
+
+/// The first snapshot at `schema_version` or later.
+pub(crate) fn first_snapshot_at_schema_version(schema_version: i64) -> CatalogQuery {
+    CatalogQuery::new(
+        "SELECT MIN(snapshot_id) FROM {ducklake_snapshot} WHERE schema_version >= ?1",
+        vec![schema_version.into()],
+    )
+}
+
+/// The name of top-level column `column_id` of `table_id` at `snapshot`.
+pub(crate) fn top_level_column_name_at(
+    table_id: TableId,
+    column_id: ColumnId,
+    snapshot: i64,
+) -> CatalogQuery {
+    CatalogQuery::new(
+        "SELECT column_name FROM {ducklake_column} \
+         WHERE table_id = ?1 AND column_id = ?2 AND parent_column IS NULL \
+           AND begin_snapshot <= ?3 AND (end_snapshot IS NULL OR end_snapshot > ?3)",
+        vec![table_id.0.into(), column_id.0.into(), snapshot.into()],
+    )
+}
+
+/// The top-level columns among `column_ids` of `table_id`.
+pub(crate) fn top_level_columns_among(table_id: TableId, column_ids: &[ColumnId]) -> CatalogQuery {
+    CatalogQuery::new(
+        format!(
+            "SELECT DISTINCT column_id FROM {{ducklake_column}} \
+             WHERE table_id = ?1 AND column_id IN ({}) AND parent_column IS NULL",
+            column_id_list(column_ids)
+        ),
+        vec![table_id.0.into()],
+    )
+}
+
+/// The columns among `column_ids` of `table_id` whose initial default is
+/// not NULL: rows written before such a column read its default.
+pub(crate) fn value_default_columns_among(
+    table_id: TableId,
+    column_ids: &[ColumnId],
+) -> CatalogQuery {
+    CatalogQuery::new(
+        format!(
+            "SELECT DISTINCT column_id FROM {{ducklake_column}} \
+             WHERE table_id = ?1 AND column_id IN ({}) AND initial_default IS NOT NULL",
+            column_id_list(column_ids)
+        ),
+        vec![table_id.0.into()],
+    )
+}
+
+fn column_id_list(column_ids: &[ColumnId]) -> String {
+    column_ids
+        .iter()
+        .map(|column_id| column_id.0.to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Whether the rows of an inlined data table live at `snapshot` hold a
+/// value of a column (`column_name`), or any row at all (`None`), as a
+/// count of 0 or 1.
+pub(crate) fn inlined_data_holds_values(
+    table_name: &str,
+    system_columns: crate::inlined_values::InlinedSystemColumns,
+    column_name: Option<&str>,
+    snapshot: SnapshotId,
+) -> CatalogQuery {
+    let crate::inlined_values::InlinedSystemColumns {
+        begin_snapshot,
+        end_snapshot,
+        ..
+    } = system_columns;
+    let value = column_name
+        .map(|name| {
+            format!(
+                " AND {} IS NOT NULL",
+                crate::ducklake_quote_identifier(name)
+            )
+        })
+        .unwrap_or_default();
+    CatalogQuery::new(
+        format!(
+            "SELECT COUNT(*) FROM (SELECT 1 AS held FROM {{{table_name}}} \
+             WHERE {begin_snapshot} <= ?1 \
+               AND ({end_snapshot} IS NULL OR {end_snapshot} > ?1){value} LIMIT 1) held_rows"
+        ),
+        vec![snapshot.0.into()],
+    )
+}
+
+/// The catalog's format version.
+pub(crate) fn catalog_format_version() -> CatalogQuery {
+    CatalogQuery::new(
+        "SELECT value FROM {ducklake_metadata} WHERE key = 'version' AND scope IS NULL",
+        Vec::new(),
+    )
+}
+
 fn render_numbered_placeholders(sql: &str, prefix: &str) -> String {
     // Rewrite every `?N` placeholder to `<prefix>N` in a single pass so any number
     // of placeholders is handled. A fixed cap would silently leave larger indexes
@@ -2270,8 +2470,10 @@ fn catalog_param_literal(param: &CatalogParam) -> String {
         CatalogParam::String(value) => sql_string(value),
         CatalogParam::OptI64(Some(value)) => value.to_string(),
         CatalogParam::OptI64(None) => "NULL".into(),
-        CatalogParam::OptString(Some(value)) => sql_string(value),
-        CatalogParam::OptString(None) => "NULL".into(),
+        CatalogParam::OptString(Some(value)) | CatalogParam::StatsBound(Some(value)) => {
+            sql_string(value)
+        }
+        CatalogParam::OptString(None) | CatalogParam::StatsBound(None) => "NULL".into(),
         CatalogParam::OptBool(Some(value)) => {
             if *value {
                 "TRUE".into()

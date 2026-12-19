@@ -1106,6 +1106,7 @@ impl<'a> DuckDbBinaryReader<'a> {
                 )?),
                 31 => DuckDbValue::UInt64(self.read_unsigned_leb128()?),
                 32 => DuckDbValue::TimestampTzMicros(self.read_signed_leb128()?),
+                33 => DuckDbValue::TimestampTzNanos(self.read_signed_leb128()?),
                 34 => DuckDbValue::TimeTzMicros(self.read_signed_leb128()?),
                 35 => DuckDbValue::TimeNanos(self.read_signed_leb128()?),
                 49 => {
@@ -1784,6 +1785,8 @@ impl<'a> DuckDbBinaryReader<'a> {
         for row_idx in 0..row_count {
             let start = row_idx * width;
             let value = match logical_type.id {
+                // A `NULL` column holds no values.
+                1 => DuckDbValue::Null,
                 10 => DuckDbValue::Boolean(bytes[start] != 0),
                 11 => DuckDbValue::Int8(bytes[start] as i8),
                 12 => DuckDbValue::Int16(read_i16_le(bytes, start)?),
@@ -1807,6 +1810,7 @@ impl<'a> DuckDbBinaryReader<'a> {
                 30 => DuckDbValue::UInt32(read_u32_le(bytes, start)?),
                 31 => DuckDbValue::UInt64(read_u64_le(bytes, start)?),
                 32 => DuckDbValue::TimestampTzMicros(read_i64_le(bytes, start)?),
+                33 => DuckDbValue::TimestampTzNanos(read_i64_le(bytes, start)?),
                 34 => DuckDbValue::TimeTzMicros(read_i64_le(bytes, start)?),
                 35 => DuckDbValue::TimeNanos(read_i64_le(bytes, start)?),
                 49 => DuckDbValue::UInt128(read_duckdb_u128(bytes, start)?),
@@ -2428,6 +2432,7 @@ pub enum DuckDbValue {
     TimestampMicros(i64),
     TimestampNanos(i64),
     TimestampTzMicros(i64),
+    TimestampTzNanos(i64),
     TimeTzMicros(i64),
 }
 
@@ -2557,6 +2562,7 @@ impl<'a> QuackRow<'a> {
             | DuckDbValue::TimestampMicros(value)
             | DuckDbValue::TimestampNanos(value)
             | DuckDbValue::TimestampTzMicros(value)
+            | DuckDbValue::TimestampTzNanos(value)
             | DuckDbValue::TimeTzMicros(value) => *value,
             other => {
                 return Err(StorageError::Backend(format!(
@@ -3277,6 +3283,7 @@ fn duckdb_value_type_name(value: &DuckDbValue) -> &'static str {
         DuckDbValue::TimestampMicros(_) => "TIMESTAMP",
         DuckDbValue::TimestampNanos(_) => "TIMESTAMP_NS",
         DuckDbValue::TimestampTzMicros(_) => "TIMESTAMP_TZ",
+        DuckDbValue::TimestampTzNanos(_) => "TIMESTAMP_TZ_NS",
         DuckDbValue::Decimal { .. } => "DECIMAL",
         DuckDbValue::Interval { .. } => "INTERVAL",
         DuckDbValue::Uuid(_) => "UUID",
@@ -3638,6 +3645,7 @@ fn duckdb_sequence_value(logical_type: &DuckDbLogicalType, raw: i64) -> Result<D
             StorageError::Backend(format!("DuckDB sequence value {raw} exceeds UBIGINT"))
         })?),
         32 => DuckDbValue::TimestampTzMicros(raw),
+        33 => DuckDbValue::TimestampTzNanos(raw),
         34 => DuckDbValue::TimeTzMicros(raw),
         35 => DuckDbValue::TimeNanos(raw),
         49 => DuckDbValue::UInt128(u128::try_from(raw).map_err(|_| {
@@ -3694,6 +3702,7 @@ fn duckdb_logical_type(type_id: u64) -> Result<DuckDbLogicalType> {
         30 => "UINTEGER",
         31 => "UBIGINT",
         32 => "TIMESTAMP_TZ",
+        33 => "TIMESTAMP_TZ_NS",
         34 => "TIME_TZ",
         35 => "TIME_NS",
         36 => "BIT",
@@ -3734,8 +3743,9 @@ fn duckdb_physical_type(logical_type: &DuckDbLogicalType) -> Result<DuckDbPhysic
         10 => DuckDbPhysicalType::Bool,
         11 => DuckDbPhysicalType::Int8,
         12 => DuckDbPhysicalType::Int16,
-        13 | 15 => DuckDbPhysicalType::Int32,
-        14 | 16 | 17 | 18 | 19 | 20 | 32 | 34 | 35 => DuckDbPhysicalType::Int64,
+        // DuckDB stores a `NULL` column as INT32.
+        1 | 13 | 15 => DuckDbPhysicalType::Int32,
+        14 | 16 | 17 | 18 | 19 | 20 | 32 | 33 | 34 | 35 => DuckDbPhysicalType::Int64,
         21 => {
             let (width, scale) = logical_type.decimal_width_scale().ok_or_else(|| {
                 StorageError::Backend("DuckDB DECIMAL logical type is missing width/scale".into())

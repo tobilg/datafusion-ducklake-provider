@@ -528,9 +528,30 @@ async fn sqlite_v1_1_file_metadata_columns_are_written() {
         run(&ctx, "INSERT INTO lake.main.t VALUES (1, 'a'), (2, 'b')").await;
         run(&ctx, "INSERT INTO lake.main.t VALUES (3, 'c')").await;
         run(&ctx, "DELETE FROM lake.main.t WHERE id = 2").await;
+        // An added file of two row groups.
+        let added = lake.dir.path().join("added.parquet");
+        ctx.sql(&format!(
+            "COPY (SELECT CAST(column1 AS INT) AS id, column2 AS name \
+                   FROM (VALUES (4, 'd'), (5, 'e'))) \
+             TO '{}' STORED AS PARQUET OPTIONS ('format.max_row_group_size' '1')",
+            added.display()
+        ))
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+        run(
+            &ctx,
+            &format!(
+                "SELECT * FROM ducklake_add_data_files('lake', 't', '{}')",
+                added.display()
+            ),
+        )
+        .await;
         assert_eq!(
             run(&ctx, "SELECT id, name FROM lake.main.t ORDER BY id").await,
-            ["1|a", "3|c"]
+            ["1|a", "3|c", "4|d", "5|e"]
         );
 
         let conn = rusqlite::Connection::open(lake.catalog()).unwrap();
@@ -555,7 +576,7 @@ async fn sqlite_v1_1_file_metadata_columns_are_written() {
             rows(
                 "SELECT CAST(row_group_count AS TEXT) FROM ducklake_data_file ORDER BY data_file_id"
             ),
-            ["1", "1"]
+            ["1", "1", "2"]
         );
         assert_eq!(
             rows(

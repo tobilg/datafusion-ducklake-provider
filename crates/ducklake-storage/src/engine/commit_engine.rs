@@ -417,19 +417,22 @@ fn validate_inlined_append(
 ) -> Result<()> {
     crate::validate_inlined_append_rows(rows_appended, batches, preserved_row_ids, context)?;
     for field in &schema.columns {
-        if !field.children.is_empty() {
-            return Err(StorageError::Unsupported(format!(
-                "Inlined append writes do not yet support nested column {}",
-                field.name
-            )));
-        }
         validate_inlined_field_type(field)?;
     }
     Ok(())
 }
 
+/// Whether values of a column can be inlined at all; each backend checks
+/// how it stores them. A struct, list or map column can be when its fields
+/// can.
 fn validate_inlined_field_type(field: &ducklake_catalog::SchemaField) -> Result<()> {
     match field.ducklake_type {
+        ducklake_catalog::DuckLakeType::Struct
+        | ducklake_catalog::DuckLakeType::List
+        | ducklake_catalog::DuckLakeType::Map => field
+            .children
+            .iter()
+            .try_for_each(validate_inlined_field_type),
         ducklake_catalog::DuckLakeType::Boolean
         | ducklake_catalog::DuckLakeType::Int8
         | ducklake_catalog::DuckLakeType::Int16

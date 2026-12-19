@@ -367,6 +367,46 @@ pub fn merge_table_column_stats_for_append(
     appended_variant: &[&FileVariantStats],
     appended_file_count: usize,
 ) -> TableColumnStats {
+    merge_table_column_stats_with_live_values(
+        existing,
+        table_id,
+        column_id,
+        column_type,
+        appended,
+        appended_variant,
+        appended_file_count,
+        false,
+    )
+}
+
+/// Whether the committed stats of a column cannot tell a column whose
+/// values are all NULL from one whose bounds were dropped, as DuckDB drops
+/// a bound that contains a NUL byte: the row records no bound and no extra
+/// stats, and does not rule out NULL values. The live data of the table
+/// tells them apart.
+pub fn table_column_bounds_ambiguous(existing: &TableColumnStats) -> bool {
+    existing.min_value.is_none()
+        && existing.max_value.is_none()
+        && existing.extra_stats.is_none()
+        && existing.contains_null != Some(false)
+}
+
+/// Like [`merge_table_column_stats_for_append`], given whether the live
+/// data of the table holds a non-NULL value of the column, which decides
+/// columns whose committed bounds are ambiguous
+/// ([`table_column_bounds_ambiguous`]): their bounds are unknown when it
+/// does, and all values so far were NULL when it does not.
+#[allow(clippy::too_many_arguments)]
+pub fn merge_table_column_stats_with_live_values(
+    existing: Option<&TableColumnStats>,
+    table_id: TableId,
+    column_id: ColumnId,
+    column_type: &crate::DuckLakeType,
+    appended: &[&FileColumnStats],
+    appended_variant: &[&FileVariantStats],
+    appended_file_count: usize,
+    existing_holds_values: bool,
+) -> TableColumnStats {
     let contains_null = merge_maybe_true_values(
         existing.and_then(|stats| stats.contains_null),
         existing.is_some(),
@@ -381,14 +421,14 @@ pub fn merge_table_column_stats_for_append(
     );
     let min_value = merge_table_column_bound(
         existing.and_then(|stats| stats.min_value.as_deref()),
-        existing_bound_unknown(existing, true),
+        existing_bound_unknown(existing, true, existing_holds_values),
         appended,
         column_type,
         true,
     );
     let max_value = merge_table_column_bound(
         existing.and_then(|stats| stats.max_value.as_deref()),
-        existing_bound_unknown(existing, false),
+        existing_bound_unknown(existing, false, existing_holds_values),
         appended,
         column_type,
         false,
@@ -413,7 +453,15 @@ pub fn merge_table_column_stats_for_append(
     }
 }
 
-fn existing_bound_unknown(existing: Option<&TableColumnStats>, is_min: bool) -> bool {
+/// Whether the committed bound of a column is unknown, as DuckDB decides:
+/// a missing bound is unknown when the other bound or extra stats are
+/// recorded, and a column with neither is unknown unless its values were
+/// all NULL so far.
+fn existing_bound_unknown(
+    existing: Option<&TableColumnStats>,
+    is_min: bool,
+    existing_holds_values: bool,
+) -> bool {
     let Some(stats) = existing else {
         return false;
     };
@@ -422,7 +470,13 @@ fn existing_bound_unknown(existing: Option<&TableColumnStats>, is_min: bool) -> 
     } else {
         stats.max_value.is_none()
     };
-    missing_bound && stats.contains_null != Some(true)
+    if !missing_bound {
+        return false;
+    }
+    if !table_column_bounds_ambiguous(stats) {
+        return true;
+    }
+    existing_holds_values
 }
 
 fn merge_table_column_extra_stats(

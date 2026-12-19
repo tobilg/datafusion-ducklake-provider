@@ -1215,6 +1215,7 @@ where
                     &batches,
                     backend.supports_inlined_appends(),
                     backend.inlines_variant_natively(),
+                    backend.inlined_nested_values_hold_nul(),
                     session_default_data_inlining_row_limit,
                 )?;
                 match staged {

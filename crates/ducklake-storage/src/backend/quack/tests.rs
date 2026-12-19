@@ -3424,8 +3424,8 @@ fn staged_append_files_sql_matches_reference_shape() {
     assert!(sql.contains("CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_commit"));
     assert!(sql.contains("TRUNCATE ducklake_staged_data_file;"));
     assert!(sql.contains("INSERT INTO ducklake_staged_commit VALUES (NULL, 'datafusion append', NULL, 1, '/tmp/ducklake-data/', '/', 100, 10);"));
-    assert!(sql.contains("INSERT INTO ducklake_staged_data_file VALUES (0, 1, 0, 'quack-append-10.parquet', false, 'parquet', 2, 25, NULL, 20, 3, NULL, NULL, NULL, 2, NULL);"));
-    assert!(sql.contains("INSERT INTO ducklake_staged_data_file_column_stats VALUES (0, 1, 2, 8, TRUE, 2, TRUE, 0, TRUE, '10', TRUE, '20', TRUE, FALSE, TRUE, NULL);"));
+    assert!(sql.contains("INSERT INTO ducklake_staged_data_file VALUES (0, 1, 0, 'quack-append-10.parquet', false, 'parquet', 2, 25, NULL, 20, 3, NULL, NULL, NULL, 2, NULL, NULL, TRUE);"));
+    assert!(sql.contains("INSERT INTO ducklake_staged_data_file_column_stats VALUES (0, 1, 2, 8, TRUE, 2, TRUE, 0, TRUE, '10', TRUE, '20', TRUE, FALSE, TRUE, NULL, FALSE, FALSE);"));
     assert!(sql.contains("INSERT INTO ducklake_staged_data_file_partition VALUES (0, 0, '4');"));
     assert!(sql.contains("SELECT * FROM ducklake_commit('ducklake_meta', 5"));
     assert!(!sql.contains("RETURNING"));
@@ -3471,7 +3471,7 @@ fn staged_delete_files_sql_matches_reference_shape() {
 
     assert!(sql.contains("TRUNCATE ducklake_staged_delete_file;"));
     assert!(sql.contains("INSERT INTO ducklake_staged_commit VALUES (NULL, 'datafusion delete', NULL, 1, '/tmp/ducklake-data/', '/', 100, 11);"));
-    assert!(sql.contains("INSERT INTO ducklake_staged_delete_file VALUES (1, 'main/numbers/data-10.parquet', 10, 'quack-delete-11.parquet', 'parquet', 2, 12, 4, NULL, 2, NULL, 'REGULAR', TRUE, 9, NULL, NULL);"));
+    assert!(sql.contains("INSERT INTO ducklake_staged_delete_file VALUES (1, 'main/numbers/data-10.parquet', 10, 'quack-delete-11.parquet', 'parquet', 2, 12, 4, NULL, 2, NULL, 'REGULAR', TRUE, 9, NULL, NULL, NULL);"));
     assert!(sql.contains("SELECT * FROM ducklake_commit('ducklake_meta', 5"));
     assert!(!sql.contains("RETURNING"));
 }
@@ -3607,8 +3607,8 @@ fn staged_table_changes_sql_matches_reference_shape() {
     .unwrap();
 
     assert!(sql.contains("INSERT INTO ducklake_staged_commit VALUES (NULL, 'datafusion update', NULL, 4, '/tmp/ducklake-data/', '/', 100, 12);"));
-    assert!(sql.contains("INSERT INTO ducklake_staged_data_file VALUES (0, 1, 0, 'quack-append-12.parquet', false, 'parquet', 2, 25, NULL, 18, 3, NULL, NULL, NULL, 5, NULL);"));
-    assert!(sql.contains("INSERT INTO ducklake_staged_delete_file VALUES (1, 'main/numbers/data-10.parquet', 10, 'quack-delete-13.parquet', 'parquet', 1, 12, 4, NULL, 5, NULL, 'REGULAR', FALSE, NULL, NULL, NULL);"));
+    assert!(sql.contains("INSERT INTO ducklake_staged_data_file VALUES (0, 1, 0, 'quack-append-12.parquet', false, 'parquet', 2, 25, NULL, 18, 3, NULL, NULL, NULL, 5, NULL, NULL, TRUE);"));
+    assert!(sql.contains("INSERT INTO ducklake_staged_delete_file VALUES (1, 'main/numbers/data-10.parquet', 10, 'quack-delete-13.parquet', 'parquet', 1, 12, 4, NULL, 5, NULL, 'REGULAR', FALSE, NULL, NULL, NULL, NULL);"));
     assert!(sql.contains("INSERT INTO ducklake_staged_inlined_data VALUES (1, TRUE);"));
     assert!(sql.contains("INSERT INTO ducklake_staged_inlined_row VALUES (1, 0, 20, '(40)');"));
     assert!(sql.contains("INSERT INTO ducklake_staged_inlined_row VALUES (1, 1, 21, '(50)');"));

@@ -1512,7 +1512,7 @@ VARIANT_ORACLE_NOTES = (
     "DuckDB replays the upstream file into a SQLite catalog. For each table "
     "with a top-level VARIANT column, DataFusion reads the values DuckDB "
     "reads; a DataFusion CREATE TABLE AS copy carries the "
-    "ducklake_file_variant_stats rows, variant extra_stats and table stats of "
+    "ducklake_file_variant_stats rows, variant extra_stats and the table stats of "
     "a DuckDB copy; and DuckDB reads the DataFusion copy as it reads the "
     "original"
 )

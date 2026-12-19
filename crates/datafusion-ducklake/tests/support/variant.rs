@@ -427,6 +427,231 @@ async fn reads_nested_variants_inlined_by_duckdb() {
     assert_eq!(rows, ["1|\"two\"", "1|1", "1|"]);
 }
 
+const NESTED_VARIANT_TABLE: &str = "CREATE TABLE lake.nested \
+     (id INT, l VARIANT[], s STRUCT(v VARIANT, n INT), m MAP(VARCHAR, VARIANT));";
+
+/// Rows with variants inside lists, structs and maps; the string holds a
+/// quote, a backslash and a non-ASCII character.
+const NESTED_VARIANT_INSERT: &str = "INSERT INTO lake.main.nested VALUES \
+     (1, make_array(parse_json('1'), parse_json('\"it''s \\\\ é\"'), NULL), \
+         named_struct('v', parse_json('{\"k\": [1, 2]}'), 'n', 1), \
+         map(['a'], [parse_json('true')])), \
+     (2, NULL, NULL, NULL), \
+     (3, make_array(parse_json('2.5')), named_struct('v', NULL, 'n', 3), \
+         map(['b', 'c'], [NULL, parse_json('\"x\"')]))";
+
+const NESTED_VARIANT_DUCKDB_QUERY: &str = "SELECT id || '|' || coalesce(l::JSON::VARCHAR, '') \
+     || '|' || coalesce(s::JSON::VARCHAR, '') || '|' || coalesce(m::JSON::VARCHAR, '') \
+     FROM lake.nested ORDER BY id;";
+
+const NESTED_VARIANT_DUCKDB_ROWS: [&str; 3] = [
+    r#"1|[1,"it's \\ é",null]|{"v":{"k":[1,2]},"n":1}|{"a":true}"#,
+    "2|||",
+    r#"3|[2.5]|{"v":null,"n":3}|{"b":null,"c":"x"}"#,
+];
+
+/// What the provider reads back from the nested variant rows.
+async fn assert_nested_variant_rows(ctx: &DuckLakeSessionContext) {
+    let rows = run(
+        ctx,
+        "SELECT id, to_json(s['v']), s['n'], cardinality(l), cardinality(m) \
+         FROM lake.main.nested ORDER BY id",
+    )
+    .await;
+    assert_eq!(rows, ["1|{\"k\":[1,2]}|1|3|1", "2||||", "3||3|1|2"]);
+    let rows = run(
+        ctx,
+        "SELECT id, to_json(e) FROM (SELECT id, unnest(l) AS e FROM lake.main.nested) \
+         ORDER BY id, to_json(e) NULLS LAST",
+    )
+    .await;
+    assert_eq!(rows, ["1|\"it's \\\\ é\"", "1|1", "1|", "3|2.5"]);
+    // An element of a list of variants is a variant.
+    let rows = run(
+        ctx,
+        "SELECT id, to_json(l[2]), to_json(array_element(l, 1)), to_json(m['c']) \
+         FROM lake.main.nested ORDER BY id",
+    )
+    .await;
+    assert_eq!(rows, ["1|\"it's \\\\ é\"|1|", "2|||", "3||2.5|\"x\""]);
+}
+
+/// The provider inlines variants inside lists, structs and maps, as DuckDB
+/// does, in a SQLite catalog at DuckLake 1.1; DuckDB reads them.
+#[tokio::test]
+async fn inlines_nested_variants_in_a_sqlite_catalog() {
+    let dir = TempDir::new().unwrap();
+    let Some(_) = duckdb_rows(&dir, NESTED_VARIANT_TABLE) else {
+        return;
+    };
+    let ctx = DuckLakeSessionContext::new();
+    run(&ctx, &attach_sql(&dir, "")).await;
+    run(&ctx, "CALL lake.set_option('data_inlining_row_limit', 10)").await;
+    run(&ctx, NESTED_VARIANT_INSERT).await;
+    assert_eq!(
+        catalog_rows(
+            &dir,
+            "SELECT CAST(count(*) AS TEXT) FROM ducklake_data_file"
+        ),
+        ["0"]
+    );
+    assert_nested_variant_rows(&ctx).await;
+    // An update of inlined rows stays inlined; more rows than the limit
+    // would need a data file, which cannot hold them.
+    run(
+        &ctx,
+        "UPDATE lake.main.nested SET id = id + 10 WHERE id = 2",
+    )
+    .await;
+    run(
+        &ctx,
+        "UPDATE lake.main.nested SET id = id - 10 WHERE id = 12",
+    )
+    .await;
+    let err = error(
+        &ctx,
+        "INSERT INTO lake.main.nested \
+         SELECT value, NULL AS l, NULL AS s, NULL AS m FROM generate_series(10, 30)",
+    )
+    .await;
+    assert!(
+        err.contains("cannot write variant field l.element"),
+        "{err}"
+    );
+    assert_eq!(
+        catalog_rows(
+            &dir,
+            "SELECT CAST(count(*) AS TEXT) FROM ducklake_data_file"
+        ),
+        ["0"]
+    );
+    assert_nested_variant_rows(&ctx).await;
+    // The provider creates the same columns as DuckDB.
+    run(
+        &ctx,
+        "CREATE TABLE lake.main.created (id INT, l VARIANT[], s STRUCT<v VARIANT, n INT>, \
+         m MAP(VARCHAR, VARIANT))",
+    )
+    .await;
+    let columns = |table: &str| {
+        catalog_rows(
+            &dir,
+            &format!(
+                "SELECT c.column_name || ':' || c.column_type || ':' || \
+                 coalesce(p.column_name, '') FROM ducklake_column c \
+                 JOIN ducklake_table t USING (table_id) \
+                 LEFT JOIN ducklake_column p ON p.column_id = c.parent_column \
+                   AND p.table_id = c.table_id AND p.end_snapshot IS NULL \
+                 WHERE t.table_name = '{table}' AND c.end_snapshot IS NULL \
+                 ORDER BY c.column_order"
+            ),
+        )
+    };
+    assert_eq!(columns("created"), columns("nested"));
+    drop(ctx);
+    let rows = duckdb_rows(&dir, NESTED_VARIANT_DUCKDB_QUERY).unwrap();
+    let rows: Vec<String> = rows.iter().map(|row| unquote_csv(row)).collect();
+    assert_eq!(rows, NESTED_VARIANT_DUCKDB_ROWS);
+}
+
+/// The same in a DuckDB catalog, which keeps them in native VARIANT fields.
+#[cfg(feature = "duckdb")]
+#[tokio::test]
+async fn inlines_nested_variants_in_a_duckdb_catalog() {
+    let dir = TempDir::new().unwrap();
+    let catalog = dir.path().join("catalog.duckdb");
+    let data = dir.path().join("data");
+    let cli_attach = format!(
+        "LOAD ducklake; ATTACH 'ducklake:{}' AS lake (DATA_PATH '{}', DATA_INLINING_ROW_LIMIT 10);",
+        catalog.display(),
+        data.display()
+    );
+    let Some(_) = duckdb_script(&format!("{cli_attach} {NESTED_VARIANT_TABLE}")) else {
+        return;
+    };
+    let ctx = DuckLakeSessionContext::new();
+    run(
+        &ctx,
+        &format!(
+            "ATTACH 'ducklake:duckdb:{}' AS lake (DATA_PATH '{}')",
+            catalog.display(),
+            data.display()
+        ),
+    )
+    .await;
+    run(&ctx, "CALL lake.set_option('data_inlining_row_limit', 10)").await;
+    run(&ctx, NESTED_VARIANT_INSERT).await;
+    assert_nested_variant_rows(&ctx).await;
+    drop(ctx);
+    let rows = duckdb_script(&format!(
+        "{cli_attach} SELECT count(*) FROM __ducklake_metadata_lake.ducklake_data_file; \
+         {NESTED_VARIANT_DUCKDB_QUERY}"
+    ))
+    .unwrap();
+    let mut expected = vec!["0".to_string()];
+    expected.extend(NESTED_VARIANT_DUCKDB_ROWS.iter().map(|row| row.to_string()));
+    assert_eq!(rows, expected);
+}
+
+/// DuckDB reads the default of a variant column, stored as text, as a string
+/// variant: in the rows written before the column was added, inlined or in
+/// files, and in rows inserted without it.
+#[tokio::test]
+async fn reads_variant_column_defaults_as_strings() {
+    let dir = TempDir::new().unwrap();
+    let Some(_) = duckdb_rows(
+        &dir,
+        "CALL lake.set_option('data_inlining_row_limit', 0); \
+         CREATE TABLE lake.t (id INT); INSERT INTO lake.t VALUES (1); \
+         CALL lake.set_option('data_inlining_row_limit', 10); \
+         INSERT INTO lake.t VALUES (2); \
+         ALTER TABLE lake.t ADD COLUMN v VARIANT DEFAULT 42; \
+         ALTER TABLE lake.t ADD COLUMN w VARIANT DEFAULT 'it''s'; \
+         ALTER TABLE lake.t ADD COLUMN n INT DEFAULT 7; \
+         INSERT INTO lake.t (id) VALUES (3);",
+    ) else {
+        return;
+    };
+    let ctx = DuckLakeSessionContext::new();
+    run(&ctx, &attach_sql(&dir, "")).await;
+    let select = "SELECT id, to_json(v), to_json(w), n FROM lake.main.t ORDER BY id";
+    let expected = [
+        "1|\"42\"|\"it's\"|7",
+        "2|\"42\"|\"it's\"|7",
+        "3|\"42\"|\"it's\"|7",
+    ];
+    assert_eq!(run(&ctx, select).await, expected);
+    // Rows inserted without the columns get their defaults.
+    run(&ctx, "INSERT INTO lake.main.t (id) VALUES (4)").await;
+    run(&ctx, "CALL lake.set_option('data_inlining_row_limit', 0)").await;
+    run(&ctx, "INSERT INTO lake.main.t (id) VALUES (5)").await;
+    let rows = run(&ctx, select).await;
+    assert_eq!(rows[3..], ["4|\"42\"|\"it's\"|7", "5|\"42\"|\"it's\"|7"]);
+    // The provider adds a variant column with a default as DuckDB does.
+    run(
+        &ctx,
+        "ALTER TABLE lake.main.t ADD COLUMN x VARIANT DEFAULT 'abc'",
+    )
+    .await;
+    let rows = run(&ctx, "SELECT DISTINCT to_json(x) FROM lake.main.t").await;
+    assert_eq!(rows, ["\"abc\""]);
+    run(&ctx, "ALTER TABLE lake.main.t DROP COLUMN x").await;
+    drop(ctx);
+    let rows = duckdb_rows(
+        &dir,
+        "SELECT id || '|' || v::JSON::VARCHAR || '|' || variant_typeof(v) || '|' || \
+         w::JSON::VARCHAR || '|' || n FROM lake.t ORDER BY id",
+    )
+    .unwrap();
+    let rows: Vec<String> = rows.iter().map(|row| unquote_csv(row)).collect();
+    assert_eq!(
+        rows,
+        (1..=5)
+            .map(|id| format!("{id}|\"42\"|VARCHAR|\"it's\"|7"))
+            .collect::<Vec<_>>()
+    );
+}
+
 /// A variant column added to a table reads as NULL in the older files.
 #[tokio::test]
 async fn adds_variant_columns() {

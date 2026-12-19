@@ -685,6 +685,13 @@ pub trait CatalogBackend: Send + Sync {
         false
     }
 
+    /// Whether an inlined struct, list or map can hold a string with a NUL
+    /// byte. A PostgreSQL catalog stores such values as text, which cannot,
+    /// so DuckDB writes them to a data file there.
+    fn inlined_nested_values_hold_nul(&self) -> bool {
+        true
+    }
+
     async fn commit_append_inlined_data(
         &self,
         _append: InlinedDataAppendCommit,

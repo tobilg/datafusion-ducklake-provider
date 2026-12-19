@@ -56,6 +56,8 @@ pub mod provider;
 pub mod session;
 pub mod sql;
 mod variant;
+#[cfg(feature = "variant")]
+mod variant_sql;
 
 pub use catalog::{
     DuckLakeCatalog, DuckLakeSchema, register_ducklake_catalog,

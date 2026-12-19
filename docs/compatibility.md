@@ -121,7 +121,7 @@ DuckLake convenience SQL. Normal DataFusion SQL still runs through DataFusion.
 |---|---|---|
 | Boolean, integer, float, string | Supported | Covered by unit and oracle tests. |
 | Date, time, timestamp, interval | Supported | Includes inlined-data conversion paths covered by DuckDB-reference tests. |
-| `timestamptz_ns` and `null` (`1.1` catalogs) | Supported subset | Read and written in Parquet files and read from SQLite and Postgres inlined data. Rows written by this provider always go to data files; inlined rows of these types in DuckDB-file and Quack catalogs are not read. |
+| `timestamptz_ns` and `null` (`1.1` catalogs) | Supported subset | Read and written in Parquet files, and read from the inlined data of every catalog backend. Rows written by this provider always go to data files. |
 | Decimal | Supported | Includes Arrow decimal handling; unsupported unsafe conversions fail closed. |
 | UUID and binary/blob | Supported | DuckLake-compatible encoding/decoding paths are covered in storage and Quack tests. |
 | Nested list, struct, and map | Supported subset | Read/write and inlined-data paths exist for documented DuckLake shapes; unsupported type or conversion cases fail closed. |
@@ -131,7 +131,7 @@ DuckLake convenience SQL. Normal DataFusion SQL still runs through DataFusion.
 | Inlined data | Supported | Reads, writes, flush, cleanup, and Quack conversion paths are covered by targeted and oracle tests. |
 | Partition metadata | Supported | Partition DDL, metadata persistence, and partition-aware maintenance paths are covered by oracle tests. The `epoch_*` transforms need a `1.1` catalog. |
 | Sort metadata | Supported | Sorted-by metadata and sort-aware write/compaction paths are implemented for documented shapes. |
-| Variant | Supported subset | With the `variant` feature (on by default). Read from Parquet files, shredded or not and also inside lists, structs and maps, and from inlined data of every backend. Top-level variant columns are written to Parquet shredded as DuckDB shreds them, with `ducklake_file_variant_stats` and `extra_stats`, and inlined natively in DuckDB-file and Quack catalogs and as Parquet Variant bytes in SQLite and Postgres `1.1` catalogs. Variants inside lists, structs or maps are not written. See [known-limitations.md](known-limitations.md#variant). |
+| Variant | Supported subset | With the `variant` feature (on by default). Read from Parquet files, shredded or not and also inside lists, structs and maps, and from inlined data of every backend. Top-level variant columns are written to Parquet shredded as DuckDB shreds them, with `ducklake_file_variant_stats` and `extra_stats`, and inlined natively in DuckDB-file and Quack catalogs and as Parquet Variant bytes in SQLite and Postgres `1.1` catalogs. Variants inside lists, structs or maps are inlined but, as in DuckDB, not written to data files. See [known-limitations.md](known-limitations.md#variant). |
 | Encryption | Not supported | Encrypted catalogs and encrypted data/delete files fail closed; no key lookup or decryption is attempted. |
 | Non-Parquet data/delete formats | Not supported | Unsupported file formats fail closed. |
 
@@ -188,8 +188,10 @@ examples together:
 scripts/prepare-release.py X.Y.Z
 ```
 
-Use `--dry-run` to review the planned text changes without modifying the
-worktree. The command rejects an already-dirty worktree unless
+The release notes go under a `## Unreleased` heading, or under an undated
+`## X.Y.Z` heading, at the top of `CHANGELOG.md`; the command dates that
+heading. Use `--dry-run` to review the planned text changes without modifying
+the worktree. The command rejects an already-dirty worktree unless
 `--allow-dirty` is passed. After preparing the release, use this release gate:
 
 1. Re-check the current DataFusion `TableProvider`, `ExecutionPlan`, and

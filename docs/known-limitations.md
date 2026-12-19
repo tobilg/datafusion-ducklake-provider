@@ -34,13 +34,16 @@ attempted.
 Variant columns need the `variant` cargo feature, which is on by default.
 Without it, tables with a `variant` column are rejected for scans and writes.
 
-- A variant inside a list, struct or map is read but not written, neither to
-  a data file nor inlined. DuckDB does not write such columns to data files
-  either.
+- A variant inside a list, struct or map is inlined but cannot be written to
+  a data file, as in DuckDB: rows that do not fit the inlining limit, and
+  flushes of such inlined rows, are rejected.
 - A SQLite or Postgres catalog at DuckLake `1.0` has no way to store an
   inlined variant, so rows with a variant column always go to data files
   there, as in DuckDB.
-- A variant column cannot have a default other than `NULL`.
+- Inlined variant values get no table min/max bounds. DuckDB records the
+  `VARCHAR` text of the values, whose `TIMESTAMPTZ` form depends on the
+  DuckDB session time zone. Data files of variants have no bounds in either
+  engine.
 - Parquet Variant decimals carry a scale but no precision, so a shredded
   decimal path is typed `decimal(9,s)`, `decimal(18,s)` or `decimal(38,s)`.
   DuckDB keeps the precision of the values it wrote, so the `shredded_type`
@@ -50,8 +53,6 @@ Without it, tables with a `variant` column are rejected for scans and writes.
   and implicit casts to `VARIANT` are not available.
 - `to_json` writes a binary value in base64, where DuckDB writes `\x..`
   escapes.
-- Indexing a list of variants (`l[1]`) loses the variant type in DataFusion;
-  use `unnest(l)` instead.
 
 ## Quack Commit Modes
 

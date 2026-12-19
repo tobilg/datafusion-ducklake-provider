@@ -726,6 +726,151 @@ async fn postgres_backend_reads_and_writes_variant_values() {
     fixture.cleanup().await;
 }
 
+/// Variants inside lists, structs and maps are inlined in a DuckLake 1.1
+/// catalog as DuckDB inlines them, and DuckDB reads them. A 1.0 catalog
+/// cannot inline them, and a data file cannot hold them.
+#[cfg(feature = "variant")]
+#[tokio::test]
+async fn postgres_backend_inlines_nested_variant_values() {
+    let Some(fixture) = DuckDbPostgresFixture::try_new_with_table_sql_and_inlining_limit(
+        "CREATE TABLE lake.pg_nested(id INTEGER, l VARIANT[], s STRUCT(v VARIANT, n INTEGER), \
+             m MAP(VARCHAR, VARIANT));",
+        10,
+    )
+    .await
+    else {
+        return;
+    };
+    let ctx = datafusion_ducklake_provider::DuckLakeSessionContext::new();
+    ducklake_sql(
+        &ctx,
+        &format!(
+            "ATTACH 'ducklake:postgres:{}' AS lake (DATA_PATH '{}', METADATA_SCHEMA '{}')",
+            escape_sql_literal(fixture.dsn()),
+            escape_sql_path(&fixture.data_path),
+            escape_sql_literal(fixture.metadata_schema()),
+        ),
+    )
+    .await
+    .unwrap()
+    .collect()
+    .await
+    .unwrap();
+    let insert = ducklake_sql(
+        &ctx,
+        "INSERT INTO lake.main.pg_nested VALUES \
+         (1, make_array(parse_json('1'), parse_json('\"it''s \\\\ é\"'), NULL), \
+             named_struct('v', parse_json('{\"k\": [1, 2]}'), 'n', 1), \
+             map(['a'], [parse_json('true')])), \
+         (2, NULL, NULL, NULL)",
+    )
+    .await
+    .unwrap()
+    .collect()
+    .await;
+    if duckdb_oracle_format_version() == "1.0" {
+        let err = insert.unwrap_err().to_string();
+        assert!(
+            err.contains("cannot write variant field l.element"),
+            "{err}"
+        );
+        fixture.cleanup().await;
+        return;
+    }
+    insert.unwrap();
+    let duckdb_rows = fixture
+        .run_duckdb(&format!(
+            "LOAD postgres; LOAD ducklake; \
+             ATTACH 'ducklake:postgres:{}' AS lake (DATA_PATH '{}', METADATA_SCHEMA '{}'); \
+             SELECT count(*) FROM __ducklake_metadata_lake.ducklake_data_file; \
+             SELECT id || '|' || coalesce(l::JSON::VARCHAR, '') || '|' || \
+                 coalesce(s::JSON::VARCHAR, '') || '|' || coalesce(m::JSON::VARCHAR, '') \
+             FROM lake.pg_nested ORDER BY id;",
+            escape_sql_literal(fixture.dsn()),
+            escape_sql_path(&fixture.data_path),
+            escape_sql_literal(fixture.metadata_schema()),
+        ))
+        .unwrap();
+    let duckdb_rows = duckdb_rows
+        .lines()
+        .map(|line| {
+            line.strip_prefix('"')
+                .and_then(|line| line.strip_suffix('"'))
+                .map_or_else(|| line.to_string(), |line| line.replace("\"\"", "\""))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        duckdb_rows,
+        [
+            "0",
+            r#"1|[1,"it's \\ é",null]|{"v":{"k":[1,2]},"n":1}|{"a":true}"#,
+            "2|||",
+        ]
+    );
+    fixture.cleanup().await;
+}
+
+/// PostgreSQL text cannot hold a NUL byte. As in DuckDB, a struct holding
+/// such a string goes to a data file instead of being inlined, on insert and
+/// on update, and a stats bound with one is stored as unknown; a top-level
+/// string is inlined as bytes.
+#[tokio::test]
+async fn postgres_backend_writes_strings_with_nul_bytes() {
+    let Some(fixture) = DuckDbPostgresFixture::try_new_with_table_sql_and_inlining_limit(
+        "CREATE TABLE lake.pg_nul(id INTEGER, s VARCHAR, n STRUCT(a VARCHAR));",
+        10,
+    )
+    .await
+    else {
+        return;
+    };
+    let ctx = datafusion_ducklake_provider::DuckLakeSessionContext::new();
+    for sql in [
+        format!(
+            "ATTACH 'ducklake:postgres:{}' AS lake (DATA_PATH '{}', METADATA_SCHEMA '{}')",
+            escape_sql_literal(fixture.dsn()),
+            escape_sql_path(&fixture.data_path),
+            escape_sql_literal(fixture.metadata_schema()),
+        ),
+        "INSERT INTO lake.main.pg_nul VALUES (1, CAST(X'610062' AS VARCHAR), \
+         named_struct('a', CAST(X'700071' AS VARCHAR)))"
+            .to_string(),
+        "INSERT INTO lake.main.pg_nul VALUES (2, CAST(X'630064' AS VARCHAR), \
+         named_struct('a', 'ok'))"
+            .to_string(),
+        "INSERT INTO lake.main.pg_nul VALUES (3, 'e', named_struct('a', 'ok'))".to_string(),
+        "UPDATE lake.main.pg_nul SET n = named_struct('a', CAST(X'780079' AS VARCHAR)) \
+         WHERE id = 3"
+            .to_string(),
+    ] {
+        ducklake_sql(&ctx, &sql)
+            .await
+            .unwrap_or_else(|err| panic!("{sql}: {err}"))
+            .collect()
+            .await
+            .unwrap_or_else(|err| panic!("{sql}: {err}"));
+    }
+    let duckdb_rows = fixture
+        .run_duckdb(&format!(
+            "LOAD postgres; LOAD ducklake; \
+             ATTACH 'ducklake:postgres:{}' AS lake (DATA_PATH '{}', METADATA_SCHEMA '{}'); \
+             SELECT count(*) FROM __ducklake_metadata_lake.ducklake_data_file; \
+             SELECT count(*) FROM __ducklake_metadata_lake.ducklake_file_column_stats \
+               WHERE min_value IS NOT NULL AND column_id > 1; \
+             SELECT id || '|' || hex(s) || '|' || hex(n.a) FROM lake.pg_nul ORDER BY id;",
+            escape_sql_literal(fixture.dsn()),
+            escape_sql_path(&fixture.data_path),
+            escape_sql_literal(fixture.metadata_schema()),
+        ))
+        .unwrap();
+    let duckdb_rows = duckdb_rows.lines().collect::<Vec<_>>();
+    assert_eq!(
+        duckdb_rows,
+        ["2", "0", "1|610062|700071", "2|630064|6F6B", "3|65|780079"]
+    );
+    fixture.cleanup().await;
+}
+
 #[tokio::test]
 async fn postgres_backend_reads_latest_and_versioned_snapshots() {
     let Some(fixture) = PostgresFixture::try_new().await else {

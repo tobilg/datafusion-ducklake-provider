@@ -271,6 +271,97 @@ fn table_column_stats_all_null_first_append_can_recover_bounds() {
     assert_eq!(merged.max_value.as_deref(), Some("12"));
 }
 
+fn varchar_table_stats(
+    contains_null: Option<bool>,
+    min_value: Option<&str>,
+    max_value: Option<&str>,
+) -> TableColumnStats {
+    TableColumnStats {
+        table_id: TableId(1),
+        column_id: ColumnId(2),
+        contains_null,
+        contains_nan: None,
+        min_value: min_value.map(str::to_string),
+        max_value: max_value.map(str::to_string),
+        extra_stats: None,
+        min_is_exact: None,
+        max_is_exact: None,
+    }
+}
+
+fn merge_varchar(
+    existing: &TableColumnStats,
+    appended: &FileColumnStats,
+    holds_values: bool,
+) -> TableColumnStats {
+    merge_table_column_stats_with_live_values(
+        Some(existing),
+        TableId(1),
+        ColumnId(2),
+        &crate::DuckLakeType::Varchar,
+        &[appended],
+        &[],
+        1,
+        holds_values,
+    )
+}
+
+#[test]
+fn table_column_stats_missing_bound_beside_a_known_one_stays_unknown() {
+    // DuckDB dropped the max for a NUL byte; the min is still recorded.
+    let existing = varchar_table_stats(Some(true), Some("a"), None);
+    let appended = file_column_stats(ColumnId(2), Some(2), Some(0), Some("0"), Some("zz"));
+
+    let merged = merge_varchar(&existing, &appended, false);
+
+    assert_eq!(merged.min_value.as_deref(), Some("0"));
+    assert_eq!(merged.max_value, None);
+}
+
+#[test]
+fn table_column_stats_ambiguous_bounds_follow_the_live_values() {
+    let appended = file_column_stats(ColumnId(2), Some(1), Some(0), Some("c"), Some("c"));
+    for contains_null in [Some(true), None] {
+        let existing = varchar_table_stats(contains_null, None, None);
+        assert!(table_column_bounds_ambiguous(&existing));
+
+        // All values so far were NULL: the appended bounds are the table's.
+        let merged = merge_varchar(&existing, &appended, false);
+        assert_eq!(merged.min_value.as_deref(), Some("c"));
+        assert_eq!(merged.max_value.as_deref(), Some("c"));
+
+        // Values whose bounds were dropped: the bounds stay unknown.
+        let merged = merge_varchar(&existing, &appended, true);
+        assert_eq!(merged.min_value, None);
+        assert_eq!(merged.max_value, None);
+    }
+
+    // Rows without NULLs and without bounds: unknown, whatever the data.
+    let existing = varchar_table_stats(Some(false), None, None);
+    assert!(!table_column_bounds_ambiguous(&existing));
+    let merged = merge_varchar(&existing, &appended, false);
+    assert_eq!(merged.min_value, None);
+}
+
+#[test]
+fn table_column_stats_keep_a_bound_with_a_nul_byte_for_the_writer() {
+    let appended = file_column_stats(ColumnId(2), Some(2), Some(0), Some("a\0b"), Some("c"));
+
+    let merged = merge_table_column_stats_for_append(
+        None,
+        TableId(1),
+        ColumnId(2),
+        &crate::DuckLakeType::Varchar,
+        &[&appended],
+        &[],
+        1,
+    );
+
+    // The catalog writer withholds it; the merge keeps the true bound.
+    assert_eq!(merged.min_value.as_deref(), Some("a\0b"));
+    assert_eq!(merged.max_value.as_deref(), Some("c"));
+}
+
 #[test]
 fn table_column_stats_unknown_append_clears_bounds() {
     let existing = TableColumnStats {

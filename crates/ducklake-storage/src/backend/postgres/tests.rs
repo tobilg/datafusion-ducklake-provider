@@ -4367,3 +4367,18 @@ fn scalar_field(name: &str, ducklake_type: DuckLakeType) -> SchemaField {
     field.column_order = 0;
     field
 }
+
+#[test]
+fn stats_bounds_with_a_nul_byte_are_stored_as_unknown() {
+    use crate::catalog_queries::CatalogParam;
+    let params = postgres_catalog_params(&[
+        CatalogParam::StatsBound(Some("a\0b".into())),
+        CatalogParam::StatsBound(Some("ab".into())),
+        CatalogParam::StatsBound(None),
+    ]);
+    let rendered = params
+        .iter()
+        .map(|param| format!("{param:?}"))
+        .collect::<Vec<_>>();
+    assert_eq!(rendered, ["None", "Some(\"ab\")", "None"]);
+}

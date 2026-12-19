@@ -562,6 +562,10 @@ impl crate::catalog_initialization_methods::CatalogInitializationExecutor for Po
 
 #[async_trait]
 impl CatalogBackend for PostgresCatalog {
+    fn inlined_nested_values_hold_nul(&self) -> bool {
+        false
+    }
+
     impl_catalog_type_method!("postgres");
 
     impl_async_catalog_metadata_methods!();
@@ -1335,6 +1339,12 @@ fn postgres_catalog_params(
             }
             crate::catalog_queries::CatalogParam::OptString(value) => {
                 Box::new(value.clone()) as Box<dyn ToSql + Sync + Send>
+            }
+            // PostgreSQL text cannot hold a NUL byte: like DuckDB, store
+            // such a bound as unknown.
+            crate::catalog_queries::CatalogParam::StatsBound(value) => {
+                Box::new(value.clone().filter(|bound| !bound.contains('\0')))
+                    as Box<dyn ToSql + Sync + Send>
             }
             crate::catalog_queries::CatalogParam::OptBool(value) => {
                 Box::new(*value) as Box<dyn ToSql + Sync + Send>

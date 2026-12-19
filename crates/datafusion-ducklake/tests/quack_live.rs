@@ -920,6 +920,30 @@ CREATE TABLE ducklake_file_variant_stats(
         })
         .collect::<Vec<_>>();
     assert_eq!(stats, ["\"n\"|int8|Some(\"10\")|Some(\"29\")"]);
+
+    // Variants inside lists, structs and maps are inlined too; a data file
+    // could not hold them.
+    run("CREATE TABLE lake.main.nested \
+         (id INT, l VARIANT[], s STRUCT<v VARIANT, n INT>, m MAP(VARCHAR, VARIANT))")
+    .await;
+    run("INSERT INTO lake.main.nested VALUES \
+         (1, make_array(parse_json('1'), parse_json('\"it''s \\\\ é\"'), NULL), \
+             named_struct('v', parse_json('{\"k\": [1, 2]}'), 'n', 1), \
+             map(['a'], [parse_json('true')])), \
+         (2, NULL, NULL, NULL)")
+    .await;
+    let batches = run(
+        "SELECT CAST(id AS VARCHAR) || '|' || coalesce(to_json(l[2]), '') || '|' || \
+             coalesce(to_json(s['v']), '') || '|' || coalesce(to_json(m['a']), '') || '|' || \
+             coalesce(CAST(cardinality(l) AS VARCHAR), '') \
+         FROM lake.main.nested ORDER BY id",
+    )
+    .await;
+    let rows = batches
+        .iter()
+        .flat_map(|batch| string_values(batch.column(0).as_ref()))
+        .collect::<Vec<_>>();
+    assert_eq!(rows, ["1|\"it's \\\\ é\"|{\"k\":[1,2]}|true|3", "2||||"]);
 }
 
 #[tokio::test]
@@ -2424,6 +2448,92 @@ async fn quack_live_factory_reads_duckdb_produced_nested_inlined_rows_when_enabl
             (1, "right".to_string(), 200),
             (2, "solo".to_string(), 300)
         ]
+    );
+}
+
+/// DuckDB inlines `TIMESTAMPTZ_NS` and `NULL` values with their own types
+/// in a DuckDB metadata catalog, which the provider reads through Quack.
+#[tokio::test]
+async fn quack_live_reads_duckdb_inlined_v1_1_column_types_when_enabled() {
+    if !live_quack_enabled() {
+        eprintln!(
+            "skipping live Quack inlined column types test; set DUCKLAKE_QUACK_LIVE_TEST=1 to start DuckDB through scripts/start-quack-server.sh"
+        );
+        return;
+    }
+    let _quack_live_guard = quack_live_test_lock().lock().await;
+
+    let tempdir = TempDir::new().unwrap();
+    let init_sql = tempdir.path().join("quack_inlined_v1_1_types_fixture.sql");
+    fs::write(
+        &init_sql,
+        format!(
+            "
+INSTALL ducklake;
+LOAD ducklake;
+SET TimeZone = 'UTC';
+ATTACH {} AS lake (
+  DATA_PATH {},
+  METADATA_CATALOG 'ducklake_meta',
+  DATA_INLINING_ROW_LIMIT 10
+);
+CREATE TABLE lake.t(id INTEGER, ts TIMESTAMPTZ_NS, nothing \"NULL\");
+INSERT INTO lake.t VALUES (1, '2024-05-06 07:08:09.123456789+00', NULL), (2, NULL, NULL);
+",
+            duckdb_sql_string(&format!(
+                "ducklake:{}",
+                tempdir.path().join("meta.ducklake").to_string_lossy()
+            )),
+            duckdb_sql_string(&tempdir.path().join("data").to_string_lossy())
+        ),
+    )
+    .unwrap();
+
+    let port = free_local_port();
+    let quack_uri = format!("quack:localhost:{port}");
+    let mut server = QuackServer::start(&init_sql, &quack_uri);
+    server.wait_ready(&format!("127.0.0.1:{port}"));
+
+    let backend = Arc::new(
+        QuackCatalog::try_new(quack_uri, QUACK_TOKEN)
+            .unwrap()
+            .with_metadata_catalog("ducklake_meta")
+            .unwrap(),
+    );
+    let ctx = SessionContext::new();
+    register_ducklake_catalog(&ctx, "lake", Arc::clone(&backend))
+        .await
+        .unwrap();
+    let batches = ctx
+        .sql(
+            "SELECT CAST(id AS VARCHAR) || '|' || coalesce(CAST(ts AS VARCHAR), '') || '|' \
+                    || coalesce(CAST(nothing AS VARCHAR), '') \
+             FROM lake.main.t ORDER BY id",
+        )
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let rows = batches
+        .iter()
+        .flat_map(|batch| string_values(batch.column(0).as_ref()))
+        .collect::<Vec<_>>();
+    assert_eq!(rows, ["1|2024-05-06T07:08:09.123456789Z|", "2||"]);
+
+    let latest = backend.snapshots().await.unwrap().last().unwrap().clone();
+    let tables = backend
+        .tables_at(SchemaId(0), latest.snapshot_id)
+        .await
+        .unwrap();
+    let table = tables.iter().find(|table| table.table_name == "t").unwrap();
+    assert!(
+        backend
+            .data_files_at(table.table_id, latest.snapshot_id)
+            .await
+            .unwrap()
+            .is_empty(),
+        "DuckDB inlines the rows"
     );
 }
 

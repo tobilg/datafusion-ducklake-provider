@@ -403,8 +403,7 @@ fn table_stats_query(table_name: &str) -> String {
            ON t.table_id = s.table_id AND t.end_snapshot IS NULL \
          JOIN __ducklake_metadata_lake.ducklake_column c \
            ON c.table_id = s.table_id AND c.column_id = s.column_id AND c.end_snapshot IS NULL \
-         WHERE t.table_name = '{table_name}' AND c.parent_column IS NULL \
-           AND c.column_type = 'variant' \
+         WHERE t.table_name = '{table_name}' \
          ORDER BY ALL"
     )
 }

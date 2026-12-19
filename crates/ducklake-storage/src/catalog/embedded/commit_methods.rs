@@ -227,6 +227,19 @@ macro_rules! impl_embedded_sync_table_data_commit_ops {
                             |query| execute_catalog_command(tx, &query),
                         )
                     },
+                    $crate::stats_engine::SyncLiveValueReads {
+                        table_exists: |table_name: &str| {
+                            <$ops as $crate::commit::SyncCommitOps>::table_exists(
+                                self, tx, table_name,
+                            )
+                        },
+                        query_ids: |query| {
+                            run_catalog_query(tx, &query, $crate::catalog_queries::opt_i64_value)
+                        },
+                        query_strings: |query| {
+                            run_catalog_query(tx, &query, $crate::catalog_queries::string_value)
+                        },
+                    },
                     table_id,
                     latest_snapshot,
                     files,

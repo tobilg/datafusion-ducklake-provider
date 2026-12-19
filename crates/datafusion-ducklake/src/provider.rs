@@ -14,6 +14,7 @@ use crate::materialize_exec::{DuckLakeMaterializeExec, MaterializeReasons, Mater
 use async_trait::async_trait;
 use bytes::Bytes;
 use chrono::{DateTime, Datelike, NaiveDate, Timelike, Utc};
+use datafusion::arrow::array::AsArray;
 use datafusion::arrow::array::{
     Array, ArrayRef, BinaryArray, BooleanArray, Date32Array, Date64Array, Decimal128Array,
     Decimal256Array, FixedSizeBinaryArray, Float32Array, Float64Array, Int8Array, Int16Array,
@@ -150,6 +151,8 @@ pub struct DuckLakeTable<B: ?Sized> {
     include_virtual_columns: bool,
     virtual_snapshot_null_after: Option<SnapshotId>,
     read_only: bool,
+    /// The values an insert gives the columns it leaves out.
+    column_defaults: HashMap<String, Expr>,
 }
 
 impl<B: ?Sized> Debug for DuckLakeTable<B> {
@@ -265,6 +268,16 @@ impl<B: CatalogBackend + ?Sized + 'static> DuckLakeTable<B> {
         } else {
             arrow_schema_of(&plan.schema)?
         };
+        // Only a table that takes inserts needs the defaults.
+        let column_defaults = if read_only || pinned.is_some() {
+            HashMap::new()
+        } else {
+            let columns = backend
+                .columns_at(plan.table.table_id, plan.snapshot)
+                .await
+                .map_err(to_df_err)?;
+            insert_column_defaults(&columns, &schema)
+        };
 
         Ok(Self {
             backend,
@@ -275,6 +288,7 @@ impl<B: CatalogBackend + ?Sized + 'static> DuckLakeTable<B> {
             include_virtual_columns,
             virtual_snapshot_null_after,
             read_only,
+            column_defaults,
         })
     }
 
@@ -1394,6 +1408,11 @@ fn added_column_table_stats(
             "DuckLake ADD COLUMN type {column_type:?} is not supported: {err}"
         ))
     })?;
+    // DuckDB records no table stats for a variant column added with a
+    // default.
+    if matches!(ducklake_type, DuckLakeType::Variant) {
+        return Ok(Vec::new());
+    }
     let bound = default_stats_bound(&ducklake_type, default_value)?;
     Ok(vec![TableColumnStats {
         table_id,
@@ -1621,6 +1640,10 @@ where
 
     fn table_type(&self) -> TableType {
         TableType::Base
+    }
+
+    fn get_column_default(&self, column: &str) -> Option<&Expr> {
+        self.column_defaults.get(column)
     }
 
     fn supports_filters_pushdown(
@@ -2461,7 +2484,6 @@ where
         // generated append path.
         let append_write_base = resolve_path("", true, &metadata, &plan.table, &plan.schema_entry);
         ensure_path_contained(options, &metadata.data_path, &append_write_base)?;
-        ensure_parquet_data_write_supported_schema(&plan.schema, "append writes")?;
         let partition_values =
             AppendPartitionCollector::try_new(self.backend.as_ref(), &plan).await?;
         let snapshots = self.backend.snapshots().await.map_err(to_df_err)?;
@@ -2498,6 +2520,11 @@ where
                 variant_inlining(self.backend.inlines_variant_natively(), &metadata),
             )
             && data_inlining_row_limit > 0;
+        // A variant inside a struct, list or map can be inlined but not
+        // written to a data file.
+        if !inline_candidate {
+            ensure_parquet_data_write_supported_schema(&plan.schema, "append writes")?;
+        }
 
         while let Some(batch) = data.next().await.transpose()? {
             if batch.num_rows() == 0 {
@@ -2525,12 +2552,16 @@ where
                     inline_rows.checked_add(batch.num_rows()).ok_or_else(|| {
                         DataFusionError::Execution("append row count overflow".into())
                     })?;
-                if next_inline_rows <= data_inlining_row_limit {
+                if next_inline_rows <= data_inlining_row_limit
+                    && (self.backend.inlined_nested_values_hold_nul()
+                        || !batch_has_nested_nul_string(&batch))
+                {
                     inline_rows = next_inline_rows;
                     inline_batches.push(batch);
                     continue;
                 }
 
+                ensure_parquet_data_write_supported_schema(&plan.schema, "append writes")?;
                 for inline_batch in inline_batches.drain(..) {
                     write_append_batch_to_pending_files(
                         &mut pending_files,
@@ -2957,6 +2988,102 @@ fn estimated_record_batch_row_size(batch: &RecordBatch) -> usize {
         .checked_div(rows)
         .unwrap_or(1)
         .max(1)
+}
+
+/// Whether a struct, list or map column of the batch holds a string with a
+/// NUL byte.
+fn batch_has_nested_nul_string(batch: &RecordBatch) -> bool {
+    fn strings_hold_nul(array: &dyn Array) -> bool {
+        match array.data_type() {
+            DataType::Utf8 => array
+                .as_string::<i32>()
+                .iter()
+                .flatten()
+                .any(|s| s.contains('\0')),
+            DataType::LargeUtf8 => array
+                .as_string::<i64>()
+                .iter()
+                .flatten()
+                .any(|s| s.contains('\0')),
+            DataType::Utf8View => array
+                .as_string_view()
+                .iter()
+                .flatten()
+                .any(|s| s.contains('\0')),
+            DataType::Struct(_) => array
+                .as_struct()
+                .columns()
+                .iter()
+                .any(|c| strings_hold_nul(c)),
+            DataType::List(_) => strings_hold_nul(array.as_list::<i32>().values()),
+            DataType::LargeList(_) => strings_hold_nul(array.as_list::<i64>().values()),
+            DataType::Map(_, _) => strings_hold_nul(array.as_map().entries()),
+            _ => false,
+        }
+    }
+    batch.columns().iter().any(|column| {
+        matches!(
+            column.data_type(),
+            DataType::Struct(_) | DataType::List(_) | DataType::LargeList(_) | DataType::Map(_, _)
+        ) && strings_hold_nul(column.as_ref())
+    })
+}
+
+/// The literal defaults of the top-level columns, as values of their Arrow
+/// types. A variant default is a string variant, as DuckDB reads it. An
+/// expression default, or one whose text has no faithful Arrow cast (a
+/// blob, a UUID or a nested value), is left out: such a column gets NULL.
+fn insert_column_defaults(
+    columns: &[ducklake_catalog::ColumnEntry],
+    schema: &SchemaRef,
+) -> HashMap<String, Expr> {
+    let mut defaults = HashMap::new();
+    for column in columns
+        .iter()
+        .filter(|column| column.parent_column.is_none())
+    {
+        let Some(text) = column.default_value.as_deref() else {
+            continue;
+        };
+        let literal = column
+            .default_value_type
+            .as_deref()
+            .is_none_or(|kind| kind.eq_ignore_ascii_case("literal"));
+        if !literal || text.eq_ignore_ascii_case("NULL") {
+            continue;
+        }
+        let Ok(field) = schema.field_with_name(&column.column_name) else {
+            continue;
+        };
+        if let Some(default) = column_default_literal(field, text) {
+            defaults.insert(column.column_name.clone(), default);
+        }
+    }
+    defaults
+}
+
+fn column_default_literal(field: &Field, text: &str) -> Option<Expr> {
+    #[cfg(feature = "variant")]
+    if field.extension_type_name() == Some("arrow.parquet.variant") {
+        let array = crate::variant::string_variant_array(text, 1).ok()?;
+        let value = ScalarValue::try_from_array(&array, 0).ok()?;
+        let metadata = datafusion::common::metadata::FieldMetadata::from(field.metadata());
+        return Some(Expr::Literal(value, Some(metadata)));
+    }
+    match field.data_type() {
+        DataType::Binary
+        | DataType::LargeBinary
+        | DataType::BinaryView
+        | DataType::FixedSizeBinary(_)
+        | DataType::Struct(_)
+        | DataType::List(_)
+        | DataType::LargeList(_)
+        | DataType::Map(_, _) => None,
+        data_type => ScalarValue::Utf8(Some(text.to_string()))
+            .cast_to(data_type)
+            .ok()
+            .map(|value| Expr::Literal(value, None)),
+    }
 }
 
 /// Parquet files hold top-level variant columns only, as in DuckDB: a
@@ -3430,6 +3557,7 @@ pub(crate) fn stage_create_table_data(
     batches: &[RecordBatch],
     supports_inlined_appends: bool,
     inlines_variant_natively: bool,
+    inlined_nested_values_hold_nul: bool,
     session_default_data_inlining_row_limit: usize,
 ) -> Result<StagedCreateTableData> {
     if batches.is_empty() {
@@ -3546,6 +3674,8 @@ pub(crate) fn stage_create_table_data(
         && usize::try_from(rows_inserted)
             .ok()
             .is_some_and(|rows| rows <= data_inlining_row_limit)
+        && (inlined_nested_values_hold_nul
+            || !write_batches.iter().any(batch_has_nested_nul_string))
     {
         let column_stats = append_column_stats(
             table_id,
@@ -4454,13 +4584,10 @@ fn ctas_data_inlining_row_limit(
 /// Whether rows of the table can be inlined. A top-level variant column can
 /// be inlined when `variant_inlining` is set; see [`variant_inlining`].
 fn append_inlining_supported_by_provider(schema: &TableSchema, variant_inlining: bool) -> bool {
-    schema.columns.iter().all(|field| {
-        if matches!(field.ducklake_type, DuckLakeType::Variant) {
-            variant_inlining
-        } else {
-            append_inlining_supported_field_by_provider(field)
-        }
-    })
+    schema
+        .columns
+        .iter()
+        .all(|field| append_inlining_supported_field_by_provider(field, variant_inlining))
 }
 
 /// Whether a catalog can inline variant values: natively in a DuckDB
@@ -4470,29 +4597,26 @@ fn variant_inlining(inlines_variant_natively: bool, metadata: &CatalogMetadata) 
     inlines_variant_natively || records_v1_1_metadata(metadata)
 }
 
-fn append_inlining_supported_field_by_provider(field: &SchemaField) -> bool {
+/// A variant, also one inside a struct, list or map, is inlined when the
+/// catalog can store it, as in DuckDB.
+fn append_inlining_supported_field_by_provider(
+    field: &SchemaField,
+    variant_inlining: bool,
+) -> bool {
+    let children_supported = |count: Option<usize>| {
+        count.is_none_or(|count| field.children.len() == count)
+            && field
+                .children
+                .iter()
+                .all(|child| append_inlining_supported_field_by_provider(child, variant_inlining))
+    };
     match &field.ducklake_type {
-        DuckLakeType::Struct => field
-            .children
-            .iter()
-            .all(append_inlining_supported_field_by_provider),
-        DuckLakeType::List => {
-            field.children.len() == 1
-                && field
-                    .children
-                    .iter()
-                    .all(append_inlining_supported_field_by_provider)
-        }
-        DuckLakeType::Map => {
-            field.children.len() == 2
-                && field
-                    .children
-                    .iter()
-                    .all(append_inlining_supported_field_by_provider)
-        }
+        DuckLakeType::Struct => children_supported(None),
+        DuckLakeType::List => children_supported(Some(1)),
+        DuckLakeType::Map => children_supported(Some(2)),
+        DuckLakeType::Variant => variant_inlining,
         // Rows of these types are always written to data files.
-        DuckLakeType::Variant
-        | DuckLakeType::Geometry
+        DuckLakeType::Geometry
         | DuckLakeType::TimestampTzNs
         | DuckLakeType::Null
         | DuckLakeType::Unknown => false,
@@ -5449,7 +5573,6 @@ where
         .await
         .map_err(to_df_err)?;
     ensure_scan_plan_contained(state.config_options(), &plan)?;
-    ensure_parquet_data_write_supported_schema(&plan.schema, "updates")?;
     let partition_values = AppendPartitionCollector::try_new(backend, &plan).await?;
     let snapshots = backend.snapshots().await.map_err(to_df_err)?;
     let snapshot = snapshots
@@ -5517,59 +5640,27 @@ where
         if positions.is_empty() {
             continue;
         }
+        // Updated rows of a data file go to a new data file; updated inlined
+        // rows stay inlined.
+        ensure_parquet_data_write_supported_schema(&plan.schema, "updates")?;
         for updated in updated_batches {
             let batch = updated.batch;
             row_count = row_count
                 .checked_add(batch.num_rows() as u64)
                 .ok_or_else(|| DataFusionError::Execution("update row count overflow".into()))?;
             ensure_not_null_constraints_for_batch(&plan, &batch, "updates")?;
-            if let Some(partition_values) = &partition_values {
-                let mut masks_by_key: HashMap<Vec<Option<String>>, Vec<bool>> = HashMap::new();
-                for row in 0..batch.num_rows() {
-                    let key = partition_values.values_for_row(&batch, row)?;
-                    masks_by_key
-                        .entry(key)
-                        .or_insert_with(|| vec![false; batch.num_rows()])[row] = true;
-                }
-                for (key, mask) in masks_by_key {
-                    let mask = BooleanArray::from(mask);
-                    let filtered = filter_record_batch(&batch, &mask)?;
-                    let filtered_row_ids = filter(updated.row_id_values.as_ref(), &mask)?;
-                    write_batch_to_pending_file_with_row_ids(
-                        &mut pending_files,
-                        &mut file_by_partition_key,
-                        &plan,
-                        &metadata,
-                        provider_schema,
-                        snapshot.next_file_id,
-                        Some(partition_values),
-                        None,
-                        None,
-                        Some(conflict_plan),
-                        key,
-                        filtered,
-                        Some(filtered_row_ids),
-                        None,
-                    )?;
-                }
-            } else {
-                write_batch_to_pending_file_with_row_ids(
-                    &mut pending_files,
-                    &mut file_by_partition_key,
-                    &plan,
-                    &metadata,
-                    provider_schema,
-                    snapshot.next_file_id,
-                    None,
-                    None,
-                    None,
-                    Some(conflict_plan),
-                    Vec::new(),
-                    batch,
-                    Some(updated.row_id_values),
-                    None,
-                )?;
-            }
+            write_updated_rows_to_pending_files(
+                &mut pending_files,
+                &mut file_by_partition_key,
+                &plan,
+                &metadata,
+                provider_schema,
+                snapshot.next_file_id,
+                partition_values.as_ref(),
+                conflict_plan,
+                batch,
+                updated.row_id_values,
+            )?;
         }
         delete_positions_by_file.push((file, existing_deleted, positions));
     }
@@ -5607,6 +5698,32 @@ where
             row_ids: updated.row_ids.clone(),
             rows_deleted: updated.rows_updated,
         });
+        if !backend.inlined_nested_values_hold_nul()
+            && updated.batches.iter().any(batch_has_nested_nul_string)
+        {
+            // The catalog stores nested inlined values as text, which cannot
+            // hold a NUL byte: like DuckDB, write these rows to a data file.
+            ensure_parquet_data_write_supported_schema(&plan.schema, "updates")?;
+            let mut row_ids = updated.row_ids.iter().copied();
+            for batch in updated.batches {
+                let batch_row_ids = Arc::new(Int64Array::from_iter_values(
+                    row_ids.by_ref().take(batch.num_rows()),
+                )) as ArrayRef;
+                write_updated_rows_to_pending_files(
+                    &mut pending_files,
+                    &mut file_by_partition_key,
+                    &plan,
+                    &metadata,
+                    provider_schema,
+                    snapshot.next_file_id,
+                    partition_values.as_ref(),
+                    conflict_plan,
+                    batch,
+                    batch_row_ids,
+                )?;
+            }
+            continue;
+        }
         let column_stats = append_column_stats(
             plan.table.table_id,
             &plan.schema,
@@ -5786,6 +5903,70 @@ type PhysicalUpdateAssignment = (usize, Arc<dyn datafusion::physical_expr::Physi
 struct UpdatedRowsBatch {
     batch: RecordBatch,
     row_id_values: ArrayRef,
+}
+
+/// Stages updated rows, which keep their row ids, in new data files: one per
+/// partition key of a partitioned table.
+#[allow(clippy::too_many_arguments)]
+fn write_updated_rows_to_pending_files(
+    pending_files: &mut Vec<PendingAppendFile>,
+    file_by_partition_key: &mut HashMap<Vec<Option<String>>, usize>,
+    plan: &TableScanPlan,
+    metadata: &ducklake_catalog::CatalogMetadata,
+    schema: &SchemaRef,
+    next_file_id: i64,
+    partition_values: Option<&AppendPartitionCollector>,
+    conflict_plan: ConflictPlan,
+    batch: RecordBatch,
+    row_id_values: ArrayRef,
+) -> Result<()> {
+    let Some(partition_values) = partition_values else {
+        return write_batch_to_pending_file_with_row_ids(
+            pending_files,
+            file_by_partition_key,
+            plan,
+            metadata,
+            schema,
+            next_file_id,
+            None,
+            None,
+            None,
+            Some(conflict_plan),
+            Vec::new(),
+            batch,
+            Some(row_id_values),
+            None,
+        );
+    };
+    let mut masks_by_key: HashMap<Vec<Option<String>>, Vec<bool>> = HashMap::new();
+    for row in 0..batch.num_rows() {
+        let key = partition_values.values_for_row(&batch, row)?;
+        masks_by_key
+            .entry(key)
+            .or_insert_with(|| vec![false; batch.num_rows()])[row] = true;
+    }
+    for (key, mask) in masks_by_key {
+        let mask = BooleanArray::from(mask);
+        let filtered = filter_record_batch(&batch, &mask)?;
+        let filtered_row_ids = filter(row_id_values.as_ref(), &mask)?;
+        write_batch_to_pending_file_with_row_ids(
+            pending_files,
+            file_by_partition_key,
+            plan,
+            metadata,
+            schema,
+            next_file_id,
+            Some(partition_values),
+            None,
+            None,
+            Some(conflict_plan),
+            key,
+            filtered,
+            Some(filtered_row_ids),
+            None,
+        )?;
+    }
+    Ok(())
 }
 
 struct UpdatedInlinedData {
@@ -10300,9 +10481,17 @@ impl AppendStatsCollector {
     /// `record_exactness` marks the bounds as exact, which they are: they
     /// are values of the column, never shortened. Only DuckLake 1.1 catalogs
     /// can store the flag.
+    /// Like DuckDB, only leaf columns get stats: a struct, list or map
+    /// column has none of its own.
     fn into_file_stats(self, record_exactness: bool) -> Vec<FileColumnStats> {
         self.columns
             .into_iter()
+            .filter(|column| {
+                !matches!(
+                    column.ducklake_type,
+                    DuckLakeType::Struct | DuckLakeType::List | DuckLakeType::Map
+                )
+            })
             .map(|column| column.into_file_stats(record_exactness))
             .collect()
     }
@@ -12849,10 +13038,9 @@ fn remap_variant_field(
             crate::variant::canonical_variant_array(&array)
         }
         FieldSource::Default { value: None } => Ok(crate::variant::null_variant_array(len)),
-        FieldSource::Default { value: Some(_) } => Err(DataFusionError::NotImplemented(format!(
-            "DuckLake variant column {} with a non-NULL initial default is not supported",
-            schema_field.name
-        ))),
+        FieldSource::Default { value: Some(text) } => {
+            crate::variant::string_variant_array(text, len)
+        }
     }
 }
 

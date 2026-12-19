@@ -352,6 +352,57 @@ async fn v1_1_column_types_round_trip_with_duckdb() {
     }
 }
 
+/// DuckDB inlines `TIMESTAMPTZ_NS` and `NULL` values in a DuckDB catalog
+/// with their own types.
+#[cfg(feature = "duckdb")]
+#[tokio::test]
+async fn v1_1_column_types_inlined_in_a_duckdb_catalog_are_read() {
+    let dir = TempDir::new().unwrap();
+    let catalog = dir.path().join("catalog.ducklake");
+    let script = format!(
+        "SET TimeZone = 'UTC'; \
+         ATTACH 'ducklake:{}' AS lake (DATA_PATH '{}', DATA_INLINING_ROW_LIMIT 10); \
+         CREATE TABLE lake.t (id INT, \"at\" TIMESTAMPTZ_NS, nothing \"NULL\"); \
+         INSERT INTO lake.t VALUES \
+           (1, '2024-05-06 07:08:09.123456789+00', NULL), (2, NULL, NULL); \
+         SELECT COUNT(*) FROM __ducklake_metadata_lake.ducklake_data_file;",
+        catalog.display(),
+        dir.path().join("data").display()
+    );
+    let Ok(output) = Command::new("duckdb")
+        .args(["-no-init", "-batch", "-csv", "-noheader", "-c", &script])
+        .output()
+    else {
+        eprintln!("skipping DuckDB cross-check: no duckdb CLI");
+        return;
+    };
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "0",
+        "DuckDB inlines the rows"
+    );
+
+    let ctx = SessionContext::new();
+    run(
+        &ctx,
+        &format!(
+            "ATTACH 'ducklake:duckdb:{}' AS lake (DATA_PATH '{}')",
+            catalog.display(),
+            dir.path().join("data").display()
+        ),
+    )
+    .await;
+    assert_eq!(
+        run(&ctx, "SELECT id, at, nothing FROM lake.main.t ORDER BY id").await,
+        ["1|2024-05-06T07:08:09.123456789Z|", "2||"]
+    );
+}
+
 #[tokio::test]
 async fn v1_1_column_types_are_refused_in_a_v1_0_catalog() {
     let dir = TempDir::new().unwrap();
@@ -627,4 +678,48 @@ async fn merge_adjacent_files_crosses_compatible_schema_versions() {
         .await,
         ["1|a", "2|b"]
     );
+}
+
+#[tokio::test]
+async fn nested_rows_are_inlined_with_an_explicit_row_limit() {
+    for version in ["1.0", "1.1"] {
+        let dir = TempDir::new().unwrap();
+        let ctx = SessionContext::new();
+        run(
+            &ctx,
+            &attach_sql(
+                &dir,
+                &format!(", DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '{version}'"),
+            ),
+        )
+        .await;
+        run(
+            &ctx,
+            "CREATE TABLE lake.main.nested (s STRUCT<a VARCHAR, b INT>, l INT[])",
+        )
+        .await;
+        run(
+            &ctx,
+            "INSERT INTO lake.main.nested VALUES \
+             (named_struct('a', CAST('x' AS VARCHAR), 'b', CAST(1 AS INT)), [1, 2])",
+        )
+        .await;
+
+        assert_eq!(
+            run(&ctx, "SELECT s['a'], s['b'], l FROM lake.main.nested").await,
+            ["x|1|[1, 2]"],
+            "version {version}"
+        );
+        assert_eq!(
+            catalog_rows(
+                &dir,
+                "SELECT CAST(COUNT(*) AS TEXT) FROM ducklake_data_file"
+            ),
+            ["0"],
+            "the row is inlined at version {version}"
+        );
+        if let Some(rows) = duckdb_rows(&dir, "SELECT s.a, s.b, l FROM lake.nested") {
+            assert_eq!(rows, ["x,1,\"[1, 2]\""], "version {version}");
+        }
+    }
 }

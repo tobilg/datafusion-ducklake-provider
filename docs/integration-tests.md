@@ -494,8 +494,8 @@ top-level `VARIANT` column:
 
 - DataFusion reads the values DuckDB reads.
 - A DataFusion `CREATE TABLE AS` copy carries the `ducklake_file_variant_stats`
-  rows, the variant `extra_stats` and the variant table stats of a DuckDB
-  copy, apart from `column_size_bytes` and the order of the paths.
+  rows, the variant `extra_stats` and the table stats of every column of a
+  DuckDB copy, apart from `column_size_bytes` and the order of the paths.
 - DuckDB reads the DataFusion copy as it reads the original.
 
 Files whose tables have variants only inside lists, structs or maps, or that
