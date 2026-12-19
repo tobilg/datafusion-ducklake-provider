@@ -42,6 +42,8 @@ pub(crate) struct MaterializeReasons {
     pub(crate) snapshot_filter: bool,
     pub(crate) remap: bool,
     pub(crate) virtual_columns: bool,
+    /// The table has a variant column, which is unshredded on read.
+    pub(crate) variant: bool,
 }
 
 impl MaterializeReasons {
@@ -61,6 +63,9 @@ impl MaterializeReasons {
         }
         if self.virtual_columns {
             labels.push("virtual_columns");
+        }
+        if self.variant {
+            labels.push("variant");
         }
         labels
     }

@@ -30,6 +30,7 @@ follow-on distribution surfaces, not current compatibility gates.
 | `embedded` | Convenience feature for `sqlite` + `duckdb`. |
 | `remote` | Convenience feature for `postgres` + `quack`. |
 | `object-store-s3` | S3-compatible object-store support. |
+| `variant` | DuckLake `variant` columns through `datafusion-variant`; provider and CLI only, enabled by default. |
 
 Remote-only builds are expected to compile without DuckDB or SQLite native
 driver crates.

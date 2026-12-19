@@ -457,6 +457,7 @@ fn validate_inlined_field_type(field: &ducklake_catalog::SchemaField) -> Result<
         | ducklake_catalog::DuckLakeType::TimeTz
         | ducklake_catalog::DuckLakeType::Interval
         | ducklake_catalog::DuckLakeType::Blob
+        | ducklake_catalog::DuckLakeType::Variant
         | ducklake_catalog::DuckLakeType::Varchar
         | ducklake_catalog::DuckLakeType::Json
         | ducklake_catalog::DuckLakeType::Uuid => Ok(()),

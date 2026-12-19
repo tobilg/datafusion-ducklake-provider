@@ -19,6 +19,7 @@ client-only DuckDB Quack catalog backends through feature flags:
 | `embedded` | Convenience feature for `sqlite` + `duckdb`. |
 | `remote` | Convenience feature for `postgres` + `quack`. |
 | `object-store-s3` | S3-compatible object-store support. |
+| `variant` | DuckLake `variant` columns through `datafusion-variant`; enabled by default. |
 
 Example:
 

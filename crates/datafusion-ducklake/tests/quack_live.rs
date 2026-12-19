@@ -811,6 +811,117 @@ async fn quack_live_catalog_provider_create_table_as_when_enabled() {
     assert!(data_path.join("main/ctas").exists());
 }
 
+/// A Quack catalog inlines variants in a native VARIANT column, written and
+/// read through the Parquet Variant encoding, and commits the shredded stats
+/// of variant data files.
+#[cfg(feature = "variant")]
+#[tokio::test]
+async fn quack_live_catalog_provider_writes_variant_values_when_enabled() {
+    if !live_quack_enabled() {
+        eprintln!(
+            "skipping live Quack variant test; set DUCKLAKE_QUACK_LIVE_TEST=1 to start DuckDB through scripts/start-quack-server.sh"
+        );
+        return;
+    }
+    let _quack_live_guard = quack_live_test_lock().lock().await;
+
+    let tempdir = TempDir::new().unwrap();
+    let data_path = tempdir.path().join("lake-data");
+    let init_sql = tempdir.path().join("quack_provider_variant_fixture.sql");
+    let fixture = quack_provider_append_fixture_sql(&data_path).replace(
+        "('data_inlining_row_limit', '0', NULL, NULL)",
+        "('data_inlining_row_limit', '10', NULL, NULL)",
+    ) + "
+CREATE TABLE ducklake_file_variant_stats(
+  data_file_id BIGINT,
+  table_id BIGINT,
+  column_id BIGINT,
+  variant_path VARCHAR,
+  shredded_type VARCHAR,
+  column_size_bytes BIGINT,
+  value_count BIGINT,
+  null_count BIGINT,
+  min_value VARCHAR,
+  max_value VARCHAR,
+  contains_nan BOOLEAN,
+  extra_stats VARCHAR
+);
+";
+    fs::write(&init_sql, fixture).unwrap();
+
+    let port = free_local_port();
+    let quack_uri = format!("quack:localhost:{port}");
+    let mut server = QuackServer::start(&init_sql, &quack_uri);
+    server.wait_ready(&format!("127.0.0.1:{port}"));
+
+    let mut ctx = SessionContext::new();
+    datafusion_ducklake_provider::register_ducklake_variant_support(&mut ctx).unwrap();
+    let backend = Arc::new(QuackCatalog::try_new(quack_uri, QUACK_TOKEN).unwrap());
+    register_ducklake_catalog(&ctx, "lake", Arc::clone(&backend))
+        .await
+        .unwrap();
+    let run = |sql: &'static str| {
+        let ctx = ctx.clone();
+        async move {
+            ctx.sql(sql)
+                .await
+                .unwrap_or_else(|err| panic!("{sql}: {err}"))
+                .collect()
+                .await
+                .unwrap_or_else(|err| panic!("{sql}: {err}"))
+        }
+    };
+    run("CREATE TABLE lake.main.vars (id INT, v VARIANT)").await;
+    run("INSERT INTO lake.main.vars VALUES \
+         (1, parse_json('{\"a\": [1, \"two\"]}')), (2, NULL)")
+    .await;
+    run("INSERT INTO lake.main.vars \
+         SELECT CAST(value AS INT), parse_json('{\"n\": ' || value || '}') \
+         FROM generate_series(10, 29)")
+    .await;
+
+    let batches = run(
+        "SELECT CAST(id AS VARCHAR) || '|' || coalesce(to_json(v), '') FROM lake.main.vars \
+             WHERE id < 12 ORDER BY id",
+    )
+    .await;
+    let rows = batches
+        .iter()
+        .flat_map(|batch| string_values(batch.column(0).as_ref()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rows,
+        [
+            "1|{\"a\":[1,\"two\"]}",
+            "2|",
+            "10|{\"n\":10}",
+            "11|{\"n\":11}"
+        ]
+    );
+
+    // The two inlined rows stay in the catalog; the twenty others form one
+    // data file whose shredded path has stats.
+    let latest = backend.snapshots().await.unwrap().last().unwrap().clone();
+    let table_id = TableId(100);
+    let files = backend
+        .data_files_at(table_id, latest.snapshot_id)
+        .await
+        .unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].record_count, 20);
+    let stats = backend.file_variant_stats(table_id).await.unwrap();
+    let stats = stats
+        .iter()
+        .map(|stats| {
+            format!(
+                "{}|{}|{:?}|{:?}",
+                stats.variant_path, stats.shredded_type, stats.min_value, stats.max_value
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(stats, ["\"n\"|int8|Some(\"10\")|Some(\"29\")"]);
+}
+
 #[tokio::test]
 async fn quack_live_factory_appends_deletes_and_updates_parquet_rows_when_enabled() {
     if !live_quack_enabled() {

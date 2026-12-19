@@ -55,6 +55,7 @@ pub mod planner;
 pub mod provider;
 pub mod session;
 pub mod sql;
+mod variant;
 
 pub use catalog::{
     DuckLakeCatalog, DuckLakeSchema, register_ducklake_catalog,
@@ -86,4 +87,6 @@ pub use provider::{
     rewrite_data_files, rewrite_data_files_for_catalog, rewrite_data_files_with_options,
 };
 pub use session::DuckLakeSessionContext;
+#[cfg(feature = "variant")]
+pub use session::register_ducklake_variant_support;
 pub use sql::ducklake_sql;

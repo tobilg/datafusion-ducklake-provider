@@ -776,7 +776,12 @@ fn merge_variant_table_extra_stats_entry(
         }
 
         entry.null_count = add_optional_i64(entry.null_count, stats.null_count);
-        entry.num_values = add_optional_i64(entry.num_values, stats.value_count);
+        // `num_values` counts every entry at the path; a file's
+        // `value_count` counts only the non-NULL ones.
+        entry.num_values = add_optional_i64(
+            entry.num_values,
+            add_optional_i64(stats.value_count, stats.null_count),
+        );
         entry.contains_nan = merge_maybe_true(entry.contains_nan, stats.contains_nan);
         entry.column_size_bytes = entry
             .column_size_bytes
@@ -839,6 +844,32 @@ fn merge_variant_bound(
         *current = Some(next_raw.to_string());
     }
     Some(())
+}
+
+/// The `extra_stats` of a variant column in `ducklake_file_column_stats`:
+/// the stats of its shredded paths as a JSON array, as DuckDB writes them.
+pub fn variant_file_extra_stats(stats: &[FileVariantStats]) -> Option<String> {
+    if stats.is_empty() {
+        return None;
+    }
+    let values = stats
+        .iter()
+        .map(|stats| {
+            variant_table_extra_stats_to_json(&VariantTableExtraStats {
+                field_name: stats.variant_path.clone(),
+                shredded_type: stats.shredded_type.clone(),
+                null_count: stats.null_count,
+                min: stats.min_value.clone(),
+                max: stats.max_value.clone(),
+                num_values: add_optional_i64(stats.value_count, stats.null_count),
+                contains_nan: stats.contains_nan,
+                column_size_bytes: stats.column_size_bytes.unwrap_or(0),
+                any_valid: true,
+                extra_stats: stats.extra_stats.clone(),
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    serde_json::to_string(&values).ok()
 }
 
 fn variant_table_extra_stats_to_json(entry: &VariantTableExtraStats) -> Option<serde_json::Value> {

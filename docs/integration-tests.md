@@ -77,9 +77,9 @@ submodules:
 duckdb_extension_reference=263
 live_backend_oracle=18
 mixed_oracle_candidate=40
-provider_read_oracle=449
-unsupported_or_fail_closed=31
-write_maintenance_oracle=278
+provider_read_oracle=440
+unsupported_or_fail_closed=25
+write_maintenance_oracle=293
 ```
 
 Upstream files added after the coverage baseline
@@ -100,7 +100,7 @@ or `DUCKLAKE_UPSTREAM_TEST_EXACT_EXECUTABLE_PROVIDER_READ_BLOCKS`. The
 catalog-provider view/time-travel subset defaults to exactly 47 query blocks and can be
 adjusted with `DUCKLAKE_UPSTREAM_TEST_MIN_CATALOG_PROVIDER_READ_BLOCKS` or
 `DUCKLAKE_UPSTREAM_TEST_EXACT_CATALOG_PROVIDER_READ_BLOCKS`. The
-write-maintenance oracle subset defaults to exactly 160 executable compatibility
+write-maintenance oracle subset defaults to exactly 308 executable compatibility
 assertions and can be adjusted with
 `DUCKLAKE_UPSTREAM_TEST_MIN_WRITE_MAINTENANCE_ORACLE_ASSERTIONS` or
 `DUCKLAKE_UPSTREAM_TEST_EXACT_WRITE_MAINTENANCE_ORACLE_ASSERTIONS`. The
@@ -111,7 +111,7 @@ assertions and can be adjusted with
 DuckDB-file provider-read subset defaults to exactly 551 query blocks and can be
 adjusted with `DUCKLAKE_UPSTREAM_TEST_MIN_DUCKDB_FILE_PROVIDER_READ_BLOCKS` or
 `DUCKLAKE_UPSTREAM_TEST_EXACT_DUCKDB_FILE_PROVIDER_READ_BLOCKS`. The
-fail-closed subset defaults to exactly 23 assertions and can be adjusted with
+fail-closed subset defaults to exactly 17 assertions and can be adjusted with
 `DUCKLAKE_UPSTREAM_TEST_MIN_FAIL_CLOSED_ASSERTIONS` or
 `DUCKLAKE_UPSTREAM_TEST_EXACT_FAIL_CLOSED_ASSERTIONS`. The unsupported-surface
 regression subset defaults to exactly 19 assertions and can be adjusted with
@@ -486,14 +486,27 @@ DuckDB/Postgres oracle is also wired: DuckDB creates the Postgres catalog,
 DataFusion writes and flushes inlined file-deletion metadata, and DuckDB reads
 latest plus version-pinned snapshots after the flush.
 
+Upstream `VARIANT` files use DuckDB-only SQL, such as implicit casts to
+`VARIANT`, `variant_typeof` and `v.field`, so the direct replay skips their
+blocks. They run as variant read/write oracles in `duckdb_oracle.rs` instead.
+DuckDB replays the file into a SQLite catalog, and for each table with a
+top-level `VARIANT` column:
+
+- DataFusion reads the values DuckDB reads.
+- A DataFusion `CREATE TABLE AS` copy carries the `ducklake_file_variant_stats`
+  rows, the variant `extra_stats` and the variant table stats of a DuckDB
+  copy, apart from `column_size_bytes` and the order of the paths.
+- DuckDB reads the DataFusion copy as it reads the original.
+
+Files whose tables have variants only inside lists, structs or maps, or that
+need transactions or a legacy catalog file, are not part of this oracle.
+
 Unsupported/fail-closed adapters are counted separately from provider-read and
 write-maintenance oracles. Fail-closed adapters map upstream sqllogictests for
-surfaces such as generated columns, unsupported constraints, encryption,
-unsupported DuckLake type metadata, and VARIANT to local regressions that prove
+surfaces such as generated columns, unsupported constraints, encryption, and
+unsupported DuckLake type metadata to local regressions that prove
 `datafusion-ducklake-provider` refuses the SQL, catalog, or file metadata before
-scan/write execution. VARIANT is fail-closed until Parquet variant decoding and
-DuckDB-equivalent value/stat semantics are implemented, so encoded bytes are not
-silently exposed as `Binary`. Unsupported-surface regressions cover DuckDB-only
+scan/write execution. Unsupported-surface regressions cover DuckDB-only
 SQL surfaces, currently geometry `GEOMETRY`/WKT/stat display syntax, with
 DataFusion/provider-native checks that preserve the same DuckLake metadata
 invariant. They do not claim direct SQL replay or full feature compatibility for

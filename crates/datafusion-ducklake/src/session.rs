@@ -47,9 +47,16 @@ impl DuckLakeSessionContext {
         Self::from_context(SessionContext::new_with_state(state))
     }
 
-    /// Wraps an existing DataFusion context and registers DuckLake config if missing.
+    /// Wraps an existing DataFusion context and registers DuckLake config if
+    /// missing. With the `variant` feature, it also registers the VARIANT
+    /// type and functions of `datafusion-variant`.
     pub fn from_context(ctx: SessionContext) -> Self {
+        #[cfg_attr(not(feature = "variant"), allow(unused_mut))]
+        let mut ctx = ctx;
         ensure_ducklake_config_options(&ctx);
+        #[cfg(feature = "variant")]
+        register_ducklake_variant_support(&mut ctx)
+            .expect("registering the datafusion-variant functions cannot fail");
         Self { inner: ctx }
     }
 
@@ -67,6 +74,19 @@ impl DuckLakeSessionContext {
     pub async fn sql(&self, sql: &str) -> Result<DataFrame> {
         ducklake_sql(&self.inner, sql).await
     }
+}
+
+/// Registers the VARIANT SQL type and the functions of `datafusion-variant`
+/// (`parse_json`, `to_json`, `variant_get`, the `:` path operator, ...) in a
+/// session, so it can query and write DuckLake variant columns. Sessions made
+/// by [`DuckLakeSessionContext`] have them already. Registering twice does
+/// nothing.
+#[cfg(feature = "variant")]
+pub fn register_ducklake_variant_support(ctx: &mut SessionContext) -> Result<()> {
+    if datafusion::execution::FunctionRegistry::udf(ctx, "parse_json").is_ok() {
+        return Ok(());
+    }
+    datafusion_variant::register_all(ctx)
 }
 
 impl Default for DuckLakeSessionContext {

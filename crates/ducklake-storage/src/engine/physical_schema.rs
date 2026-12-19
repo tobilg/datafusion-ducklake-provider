@@ -172,21 +172,25 @@ fn collect_physical_field(
     };
 
     let field_id = ColumnId(id);
+    // A variant group is one column: its children are the variant encoding.
+    let variant = is_parquet_variant_field(field);
     out.insert(
         field_id,
         FilePhysicalColumn {
             field_id,
             physical_name: field.name().clone(),
             physical_path: path.clone(),
-            physical_type: arrow_type_to_ducklake_with_overrides(
-                field.data_type(),
-                path,
-                enum_paths,
-            )?,
+            physical_type: if variant {
+                "variant".to_string()
+            } else {
+                arrow_type_to_ducklake_with_overrides(field.data_type(), path, enum_paths)?
+            },
         },
     );
 
-    collect_physical_children(field.data_type(), out, path, enum_paths)?;
+    if !variant {
+        collect_physical_children(field.data_type(), out, path, enum_paths)?;
+    }
 
     path.pop();
     Ok(())
@@ -249,6 +253,7 @@ fn collect_mapped_physical_field_with_source_names(
             .get(&(parent_column, (*source_name).into()))
             .copied();
     }
+    let variant = is_parquet_variant_field(field);
     if let Some(target) = current {
         let field_id = target.target_field_id;
         out.insert(
@@ -257,13 +262,17 @@ fn collect_mapped_physical_field_with_source_names(
                 field_id,
                 physical_name: field.name().clone(),
                 physical_path: path.clone(),
-                physical_type: arrow_type_to_ducklake_with_overrides(
-                    field.data_type(),
-                    path,
-                    enum_paths,
-                )?,
+                physical_type: if variant {
+                    "variant".to_string()
+                } else {
+                    arrow_type_to_ducklake_with_overrides(field.data_type(), path, enum_paths)?
+                },
             },
         );
+    }
+    if variant {
+        path.pop();
+        return Ok(());
     }
 
     collect_mapped_physical_children(
@@ -363,6 +372,15 @@ fn collect_mapped_physical_children(
     Ok(())
 }
 
+/// Whether an Arrow field read from Parquet is a column of the Parquet
+/// VARIANT logical type.
+pub(crate) fn is_parquet_variant_field(field: &Field) -> bool {
+    field
+        .metadata()
+        .get("ARROW:extension:name")
+        .is_some_and(|name| name == "arrow.parquet.variant")
+}
+
 fn parquet_enum_paths(schema: &SchemaDescriptor) -> HashSet<Vec<String>> {
     schema
         .columns()
@@ -411,14 +429,22 @@ fn collect_create_table_column(
     *next_column_id = next_column_id
         .checked_add(1)
         .ok_or_else(|| StorageError::Backend("DuckLake column id overflow".into()))?;
+    let variant = is_parquet_variant_field(field);
     columns.push(CreateTableColumn {
         column_id,
         column_order: column_id.0,
         column_name: field.name().clone(),
-        column_type: arrow_type_to_ducklake(field.data_type())?,
+        column_type: if variant {
+            "variant".to_string()
+        } else {
+            arrow_type_to_ducklake(field.data_type())?
+        },
         nulls_allowed: field.is_nullable(),
         parent_column,
     });
+    if variant {
+        return Ok(());
+    }
 
     match field.data_type() {
         DataType::Struct(fields) => {

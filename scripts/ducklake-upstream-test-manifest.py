@@ -124,7 +124,7 @@ FILE_LANE_OVERRIDES = {
     "data_inlining/data_inlining_large.test": "write_maintenance_oracle",
     "data_inlining/data_inlining_prepare.test": "duckdb_extension_reference",
     "data_inlining/data_inlining_table_changes.test": "write_maintenance_oracle",
-    "data_inlining/data_inlining_variant.test": "unsupported_or_fail_closed",
+    "data_inlining/data_inlining_variant.test": "write_maintenance_oracle",
     "data_inlining/flush_concurrent_insert.test": "write_maintenance_oracle",
     "data_inlining/inlined_data_table_leak.test": "write_maintenance_oracle",
     "data_inlining/inlining_global_options.test": "write_maintenance_oracle",
@@ -162,7 +162,7 @@ FILE_LANE_OVERRIDES = {
     "metadata/ducklake_settings_postgres.test": "duckdb_extension_reference",
     "metadata/ducklake_settings_sqlite.test": "duckdb_extension_reference",
     "metadata/ducklake_ui_catalog_query.test": "duckdb_extension_reference",
-    "metadata/appender_variant_stats.test": "unsupported_or_fail_closed",
+    "metadata/appender_variant_stats.test": "write_maintenance_oracle",
     "metadata/hide_metadata_catalog.test": "duckdb_extension_reference",
     "partitioning/multi_key_merge.test": "write_maintenance_oracle",
     "partitioning/multi_key_partition.test": "write_maintenance_oracle",
@@ -176,9 +176,9 @@ FILE_LANE_OVERRIDES = {
     "stats/global_stats.test": "write_maintenance_oracle",
     "stats/global_stats_transactions.test": "write_maintenance_oracle",
     "stats/table_stats_without_column_stats.test": "write_maintenance_oracle",
-    "stats/variant_mixed_type_stats.test": "unsupported_or_fail_closed",
-    "stats/variant_shredded_stats.test": "unsupported_or_fail_closed",
-    "stats/variant_stats_special_chars.test": "unsupported_or_fail_closed",
+    "stats/variant_mixed_type_stats.test": "write_maintenance_oracle",
+    "stats/variant_shredded_stats.test": "write_maintenance_oracle",
+    "stats/variant_stats_special_chars.test": "write_maintenance_oracle",
     "table_changes/ducklake_lower_timestamp.test": "write_maintenance_oracle",
     "table_changes/ducklake_table_changes.test": "write_maintenance_oracle",
     "table_changes/ducklake_table_changes_view_crash.test": "write_maintenance_oracle",
@@ -187,7 +187,17 @@ FILE_LANE_OVERRIDES = {
     "table_changes/window_partition_row_loss.test": "write_maintenance_oracle",
     "types/json_alter_table.test": "duckdb_extension_reference",
     "types/unsupported.test": "unsupported_or_fail_closed",
-    "types/variant.test": "unsupported_or_fail_closed",
+    "types/variant.test": "write_maintenance_oracle",
+    "add_files/add_files_type_check_variant.test": "write_maintenance_oracle",
+    "data_inlining/data_inlining_variant_types.test": "write_maintenance_oracle",
+    "data_inlining/data_inlining_variant_unencodable.test": "write_maintenance_oracle",
+    "data_inlining/variant_inlining_version_gate.test": "write_maintenance_oracle",
+    "default/variant_and_expression_defaults.test": "write_maintenance_oracle",
+    "retry/inlined_variant_commit_retry.test": "write_maintenance_oracle",
+    "stats/variant_float_and_nested_shredded_stats.test": "write_maintenance_oracle",
+    "stats/variant_stats_large_counts.test": "write_maintenance_oracle",
+    "stats/variant_stats_quote_rewrite.test": "write_maintenance_oracle",
+    "stats/variant_stats_quoted_field.test": "write_maintenance_oracle",
 }
 
 KNOWN_PROVIDER_READ_BLOCKERS = {}
@@ -434,30 +444,6 @@ EXECUTABLE_FAIL_CLOSED_CASES = {
             "DuckLake column_type metadata, including a nested struct child, "
             "and verifies table planning fails closed before any read."
         ),
-    },
-    "types/variant.test": {
-        "assertions": 1,
-        "notes": "VARIANT reads fail closed until Parquet variant decoding and DuckDB-equivalent value semantics are implemented.",
-    },
-    "data_inlining/data_inlining_variant.test": {
-        "assertions": 1,
-        "notes": "VARIANT inlined reads fail closed rather than exposing encoded bytes as Binary values.",
-    },
-    "metadata/appender_variant_stats.test": {
-        "assertions": 1,
-        "notes": "VARIANT appender/read coverage is fail-closed pending Parquet variant decoding and shredded stats support.",
-    },
-    "stats/variant_mixed_type_stats.test": {
-        "assertions": 1,
-        "notes": "VARIANT mixed-type stats coverage is fail-closed pending variant value and stats support.",
-    },
-    "stats/variant_shredded_stats.test": {
-        "assertions": 1,
-        "notes": "VARIANT shredded stats coverage is fail-closed pending variant value and stats support.",
-    },
-    "stats/variant_stats_special_chars.test": {
-        "assertions": 1,
-        "notes": "VARIANT string/stat escaping coverage is fail-closed pending variant value and stats support.",
     },
 }
 
@@ -1522,7 +1508,96 @@ CATALOG_PROVIDER_READ_CASES = {
     },
 }
 
+VARIANT_ORACLE_NOTES = (
+    "DuckDB replays the upstream file into a SQLite catalog. For each table "
+    "with a top-level VARIANT column, DataFusion reads the values DuckDB "
+    "reads; a DataFusion CREATE TABLE AS copy carries the "
+    "ducklake_file_variant_stats rows, variant extra_stats and table stats of "
+    "a DuckDB copy; and DuckDB reads the DataFusion copy as it reads the "
+    "original"
+)
+
 EXECUTABLE_WRITE_MAINTENANCE_CASES = {
+    "types/variant.test": {
+        "mode": "duckdb_setup_datafusion_variant_read_write_oracle",
+        "oracle_assertions": 4,
+        "notes": VARIANT_ORACLE_NOTES,
+    },
+    "data_inlining/data_inlining_variant.test": {
+        "mode": "duckdb_setup_datafusion_variant_read_write_oracle",
+        "oracle_assertions": 4,
+        "notes": VARIANT_ORACLE_NOTES,
+    },
+    "metadata/appender_variant_stats.test": {
+        "mode": "duckdb_setup_datafusion_variant_read_write_oracle",
+        "oracle_assertions": 16,
+        "notes": VARIANT_ORACLE_NOTES,
+    },
+    "stats/variant_mixed_type_stats.test": {
+        "mode": "duckdb_setup_datafusion_variant_read_write_oracle",
+        "oracle_assertions": 20,
+        "notes": VARIANT_ORACLE_NOTES,
+    },
+    "stats/variant_shredded_stats.test": {
+        "mode": "duckdb_setup_datafusion_variant_read_write_oracle",
+        "oracle_assertions": 44,
+        "notes": VARIANT_ORACLE_NOTES,
+    },
+    "stats/variant_stats_special_chars.test": {
+        "mode": "duckdb_setup_datafusion_variant_read_write_oracle",
+        "oracle_assertions": 4,
+        "notes": VARIANT_ORACLE_NOTES,
+    },
+    "add_files/add_files_type_check_variant.test": {
+        "mode": "duckdb_setup_datafusion_variant_read_write_oracle",
+        "oracle_assertions": 12,
+        "notes": VARIANT_ORACLE_NOTES,
+    },
+    "data_inlining/data_inlining_variant_types.test": {
+        "mode": "duckdb_setup_datafusion_variant_read_write_oracle",
+        "oracle_assertions": 4,
+        "notes": VARIANT_ORACLE_NOTES,
+    },
+    "data_inlining/data_inlining_variant_unencodable.test": {
+        "mode": "duckdb_setup_datafusion_variant_read_write_oracle",
+        "oracle_assertions": 4,
+        "notes": VARIANT_ORACLE_NOTES,
+    },
+    "data_inlining/variant_inlining_version_gate.test": {
+        "mode": "duckdb_setup_datafusion_variant_read_write_oracle",
+        "oracle_assertions": 4,
+        "notes": VARIANT_ORACLE_NOTES,
+    },
+    "default/variant_and_expression_defaults.test": {
+        "mode": "duckdb_setup_datafusion_variant_read_write_oracle",
+        "oracle_assertions": 4,
+        "notes": VARIANT_ORACLE_NOTES,
+    },
+    "retry/inlined_variant_commit_retry.test": {
+        "mode": "duckdb_setup_datafusion_variant_read_write_oracle",
+        "oracle_assertions": 4,
+        "notes": VARIANT_ORACLE_NOTES,
+    },
+    "stats/variant_float_and_nested_shredded_stats.test": {
+        "mode": "duckdb_setup_datafusion_variant_read_write_oracle",
+        "oracle_assertions": 12,
+        "notes": VARIANT_ORACLE_NOTES,
+    },
+    "stats/variant_stats_large_counts.test": {
+        "mode": "duckdb_setup_datafusion_variant_read_write_oracle",
+        "oracle_assertions": 4,
+        "notes": VARIANT_ORACLE_NOTES,
+    },
+    "stats/variant_stats_quote_rewrite.test": {
+        "mode": "duckdb_setup_datafusion_variant_read_write_oracle",
+        "oracle_assertions": 4,
+        "notes": VARIANT_ORACLE_NOTES,
+    },
+    "stats/variant_stats_quoted_field.test": {
+        "mode": "duckdb_setup_datafusion_variant_read_write_oracle",
+        "oracle_assertions": 4,
+        "notes": VARIANT_ORACLE_NOTES,
+    },
     "add_files/add_file_footer_size.test": {
         "oracle_assertions": 1,
         "notes": (

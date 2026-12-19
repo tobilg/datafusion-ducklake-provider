@@ -5,6 +5,10 @@ mod upstream_syntax;
 
 use upstream_syntax::normalize_upstream_sqllogictest_syntax;
 
+#[cfg(feature = "variant")]
+#[path = "support/upstream_variant.rs"]
+mod upstream_variant;
+
 #[cfg(feature = "object-store-s3")]
 use std::collections::HashMap;
 use std::fs;
@@ -848,6 +852,166 @@ async fn upstream_topn_file_pruning_read_queries_match_datafusion() {
     assert_upstream_provider_read_oracle(
         "external-projects/ducklake/test/sql/stats/topn_file_pruning.test",
         4,
+    )
+    .await;
+}
+
+#[cfg(feature = "variant")]
+#[tokio::test]
+async fn upstream_variant_type_values_match_duckdb() {
+    upstream_variant::assert_upstream_variant_oracle(
+        "external-projects/ducklake/test/sql/types/variant.test",
+        1,
+    )
+    .await;
+}
+
+#[cfg(feature = "variant")]
+#[tokio::test]
+async fn upstream_data_inlining_variant_values_match_duckdb() {
+    upstream_variant::assert_upstream_variant_oracle(
+        "external-projects/ducklake/test/sql/data_inlining/data_inlining_variant.test",
+        1,
+    )
+    .await;
+}
+
+#[cfg(feature = "variant")]
+#[tokio::test]
+async fn upstream_appender_variant_stats_match_duckdb() {
+    upstream_variant::assert_upstream_variant_oracle(
+        "external-projects/ducklake/test/sql/metadata/appender_variant_stats.test",
+        4,
+    )
+    .await;
+}
+
+#[cfg(feature = "variant")]
+#[tokio::test]
+async fn upstream_variant_mixed_type_stats_match_duckdb() {
+    upstream_variant::assert_upstream_variant_oracle(
+        "external-projects/ducklake/test/sql/stats/variant_mixed_type_stats.test",
+        5,
+    )
+    .await;
+}
+
+#[cfg(feature = "variant")]
+#[tokio::test]
+async fn upstream_variant_shredded_stats_match_duckdb() {
+    upstream_variant::assert_upstream_variant_oracle(
+        "external-projects/ducklake/test/sql/stats/variant_shredded_stats.test",
+        11,
+    )
+    .await;
+}
+
+#[cfg(feature = "variant")]
+#[tokio::test]
+async fn upstream_variant_stats_special_chars_match_duckdb() {
+    upstream_variant::assert_upstream_variant_oracle(
+        "external-projects/ducklake/test/sql/stats/variant_stats_special_chars.test",
+        1,
+    )
+    .await;
+}
+
+#[cfg(feature = "variant")]
+#[tokio::test]
+async fn upstream_add_files_type_check_variant_matches_duckdb() {
+    upstream_variant::assert_upstream_variant_oracle(
+        "external-projects/ducklake/test/sql/add_files/add_files_type_check_variant.test",
+        3,
+    )
+    .await;
+}
+
+#[cfg(feature = "variant")]
+#[tokio::test]
+async fn upstream_data_inlining_variant_types_values_match_duckdb() {
+    upstream_variant::assert_upstream_variant_oracle(
+        "external-projects/ducklake/test/sql/data_inlining/data_inlining_variant_types.test",
+        1,
+    )
+    .await;
+}
+
+#[cfg(feature = "variant")]
+#[tokio::test]
+async fn upstream_data_inlining_variant_unencodable_values_match_duckdb() {
+    upstream_variant::assert_upstream_variant_oracle(
+        "external-projects/ducklake/test/sql/data_inlining/data_inlining_variant_unencodable.test",
+        1,
+    )
+    .await;
+}
+
+#[cfg(feature = "variant")]
+#[tokio::test]
+async fn upstream_variant_inlining_version_gate_values_match_duckdb() {
+    upstream_variant::assert_upstream_variant_oracle(
+        "external-projects/ducklake/test/sql/data_inlining/variant_inlining_version_gate.test",
+        1,
+    )
+    .await;
+}
+
+#[cfg(feature = "variant")]
+#[tokio::test]
+async fn upstream_variant_and_expression_defaults_values_match_duckdb() {
+    upstream_variant::assert_upstream_variant_oracle(
+        "external-projects/ducklake/test/sql/default/variant_and_expression_defaults.test",
+        1,
+    )
+    .await;
+}
+
+#[cfg(feature = "variant")]
+#[tokio::test]
+async fn upstream_inlined_variant_commit_retry_values_match_duckdb() {
+    upstream_variant::assert_upstream_variant_oracle(
+        "external-projects/ducklake/test/sql/retry/inlined_variant_commit_retry.test",
+        1,
+    )
+    .await;
+}
+
+#[cfg(feature = "variant")]
+#[tokio::test]
+async fn upstream_variant_float_and_nested_shredded_stats_match_duckdb() {
+    upstream_variant::assert_upstream_variant_oracle(
+        "external-projects/ducklake/test/sql/stats/variant_float_and_nested_shredded_stats.test",
+        3,
+    )
+    .await;
+}
+
+#[cfg(feature = "variant")]
+#[tokio::test]
+async fn upstream_variant_stats_large_counts_match_duckdb() {
+    upstream_variant::assert_upstream_variant_oracle(
+        "external-projects/ducklake/test/sql/stats/variant_stats_large_counts.test",
+        1,
+    )
+    .await;
+}
+
+#[cfg(feature = "variant")]
+#[tokio::test]
+async fn upstream_variant_stats_quote_rewrite_match_duckdb() {
+    upstream_variant::assert_upstream_variant_oracle(
+        "external-projects/ducklake/test/sql/stats/variant_stats_quote_rewrite.test",
+        1,
+    )
+    .await;
+}
+
+#[cfg(feature = "variant")]
+#[tokio::test]
+async fn upstream_variant_stats_quoted_field_match_duckdb() {
+    upstream_variant::assert_upstream_variant_oracle(
+        "external-projects/ducklake/test/sql/stats/variant_stats_quoted_field.test",
+        1,
     )
     .await;
 }

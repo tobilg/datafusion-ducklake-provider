@@ -40,7 +40,7 @@ fn data_inlining_row_limit_defaults_to_duckdb_reference_value() {
 fn append_inlining_supports_current_scalar_write_schema() {
     let schema = test_table_schema(vec![test_schema_field(1, "id", DuckLakeType::Int64)]);
 
-    assert!(append_inlining_supported_by_provider(&schema));
+    assert!(append_inlining_supported_by_provider(&schema, false));
 }
 
 #[test]
@@ -50,14 +50,51 @@ fn append_inlining_supports_nested_write_schema() {
         .children
         .push(test_schema_field(2, "item", DuckLakeType::Int32));
     let nested_schema = test_table_schema(vec![nested]);
-    assert!(append_inlining_supported_by_provider(&nested_schema));
+    assert!(append_inlining_supported_by_provider(&nested_schema, false));
 }
 
 #[test]
 fn append_inlining_falls_back_for_unsupported_write_schema() {
     let geometry_schema =
         test_table_schema(vec![test_schema_field(1, "geom", DuckLakeType::Geometry)]);
-    assert!(!append_inlining_supported_by_provider(&geometry_schema));
+    assert!(!append_inlining_supported_by_provider(
+        &geometry_schema,
+        true
+    ));
+}
+
+#[test]
+fn append_inlining_of_variant_columns_follows_the_catalog() {
+    let schema = test_table_schema(vec![test_schema_field(1, "v", DuckLakeType::Variant)]);
+    assert!(append_inlining_supported_by_provider(&schema, true));
+    assert!(!append_inlining_supported_by_provider(&schema, false));
+
+    // A variant inside a nested column is never inlined.
+    let mut nested = test_schema_field(1, "items", DuckLakeType::List);
+    nested
+        .children
+        .push(test_schema_field(2, "item", DuckLakeType::Variant));
+    let nested_schema = test_table_schema(vec![nested]);
+    assert!(!append_inlining_supported_by_provider(&nested_schema, true));
+}
+
+#[test]
+fn variant_get_paths_name_the_shredded_stats() {
+    let paths = [
+        ("$", Some("root")),
+        ("$.a", Some("\"a\"")),
+        ("$.a.b", Some("\"a\".\"b\"")),
+        ("$['a.b'][3]", Some("\"a.b\".element")),
+        ("$[0].x", Some("element.\"x\"")),
+        ("a", None),
+        ("$.", None),
+        ("$[*]", None),
+    ];
+    for (path, expected) in paths {
+        let formatted =
+            parse_variant_get_path(path).map(|components| format_variant_path(&components));
+        assert_eq!(formatted.as_deref(), expected, "{path}");
+    }
 }
 
 #[test]

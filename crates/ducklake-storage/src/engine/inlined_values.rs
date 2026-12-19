@@ -1613,12 +1613,13 @@ pub(crate) fn duckdb_literal_to_json(field: &SchemaField, raw: &str) -> Result<S
             &duckdb_unquote(raw),
             "DuckDB inlined literal",
         )?))),
-        DuckLakeType::Blob | DuckLakeType::Variant | DuckLakeType::Geometry => {
-            Ok(json_string(&hex_encode_bytes(&parse_hex_bytes(
-                &duckdb_unquote(raw),
-                "DuckDB inlined literal",
-            )?)))
-        }
+        // DuckDB writes a variant inside a nested value as blob text.
+        DuckLakeType::Variant => Ok(json_string(&hex_encode_bytes(&parse_duckdb_blob_text(
+            &duckdb_unquote(raw),
+        )?))),
+        DuckLakeType::Blob | DuckLakeType::Geometry => Ok(json_string(&hex_encode_bytes(
+            &parse_hex_bytes(&duckdb_unquote(raw), "DuckDB inlined literal")?,
+        ))),
         DuckLakeType::Null => Ok("null".into()),
         DuckLakeType::Unknown => Err(StorageError::Unsupported(format!(
             "Inlined DuckLake type {} is not supported",
@@ -1892,6 +1893,45 @@ pub(crate) fn format_uuid_bytes(bytes: &[u8], source: &str) -> Result<String> {
         let _ = write!(out, "{byte:02x}");
     }
     Ok(out)
+}
+
+/// Decodes DuckDB's text form of a blob inside a nested value: printable
+/// characters stand for themselves and other bytes are `\xNN` escapes, whose
+/// backslash the nested value escapes again as `\\`.
+#[cfg(any(
+    feature = "sqlite",
+    feature = "duckdb",
+    feature = "postgres",
+    feature = "quack"
+))]
+pub(crate) fn parse_duckdb_blob_text(raw: &str) -> Result<Vec<u8>> {
+    let text = raw.as_bytes();
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut index = 0;
+    while index < text.len() {
+        if text[index] == b'\\' {
+            let mut escape = index;
+            while escape < text.len() && text[escape] == b'\\' {
+                escape += 1;
+            }
+            let digits = text.get(escape + 1..escape + 3);
+            if matches!(text.get(escape), Some(b'x' | b'X'))
+                && let Some(digits) = digits
+                && let Ok(digits) = std::str::from_utf8(digits)
+                && let Ok(byte) = u8::from_str_radix(digits, 16)
+            {
+                bytes.push(byte);
+                index = escape + 3;
+                continue;
+            }
+            return Err(StorageError::Backend(format!(
+                "cannot decode DuckDB blob text {raw:?}"
+            )));
+        }
+        bytes.push(text[index]);
+        index += 1;
+    }
+    Ok(bytes)
 }
 
 #[cfg(any(
@@ -2572,7 +2612,7 @@ fn sqlite_inlined_column_type(field: &SchemaField) -> Result<String> {
         | DuckLakeType::Interval
         | DuckLakeType::Float32
         | DuckLakeType::Float64 => Ok("VARCHAR".into()),
-        DuckLakeType::Blob => Ok("BLOB".into()),
+        DuckLakeType::Blob | DuckLakeType::Variant => Ok("BLOB".into()),
         DuckLakeType::Varchar | DuckLakeType::Json => Ok("VARCHAR".into()),
         DuckLakeType::Uuid => Ok("VARCHAR".into()),
         other => unsupported_inlined_column_type(other),
@@ -2613,6 +2653,7 @@ fn duckdb_inlined_column_type(field: &SchemaField, backend: &str) -> Result<Stri
         DuckLakeType::TimeTz => Ok("TIMETZ".into()),
         DuckLakeType::Interval => Ok("INTERVAL".into()),
         DuckLakeType::Blob => Ok("BLOB".into()),
+        DuckLakeType::Variant => Ok("VARIANT".into()),
         DuckLakeType::Varchar | DuckLakeType::Json => Ok("VARCHAR".into()),
         DuckLakeType::Uuid => Ok("UUID".into()),
         other => unsupported_inlined_column_type(other),
@@ -2647,7 +2688,7 @@ fn postgres_inlined_column_type(field: &SchemaField) -> Result<String> {
         DuckLakeType::Time => Ok("TIME".into()),
         DuckLakeType::TimeTz => Ok("TIMETZ".into()),
         DuckLakeType::Interval => Ok("INTERVAL".into()),
-        DuckLakeType::Blob => Ok("BYTEA".into()),
+        DuckLakeType::Blob | DuckLakeType::Variant => Ok("BYTEA".into()),
         DuckLakeType::Varchar | DuckLakeType::Json => Ok("BYTEA".into()),
         DuckLakeType::Uuid => Ok("UUID".into()),
         other => unsupported_inlined_column_type(other),
@@ -2713,18 +2754,30 @@ fn validate_inlined_write_field<T>(field: &SchemaField, validate_type: &mut T) -
 where
     T: FnMut(&SchemaField) -> Result<()>,
 {
+    validate_inlined_write_field_at(field, false, validate_type)
+}
+
+fn validate_inlined_write_field_at<T>(
+    field: &SchemaField,
+    nested: bool,
+    validate_type: &mut T,
+) -> Result<()>
+where
+    T: FnMut(&SchemaField) -> Result<()>,
+{
     match field.ducklake_type {
         DuckLakeType::Geometry => Err(StorageError::Unsupported(
             "Inlined append writes do not support DuckLake GEOMETRY columns".into(),
         )),
-        DuckLakeType::Variant => Err(StorageError::Unsupported(
-            "Inlined append writes do not support DuckLake VARIANT columns".into(),
+        DuckLakeType::Variant if nested => Err(StorageError::Unsupported(
+            "Inlined append writes do not support DuckLake VARIANT values inside nested columns"
+                .into(),
         )),
         DuckLakeType::Struct | DuckLakeType::List | DuckLakeType::Map => {
             validate_nested_field_shape(field)?;
             validate_type(field)?;
             for child in &field.children {
-                validate_inlined_write_field(child, validate_type)?;
+                validate_inlined_write_field_at(child, true, validate_type)?;
             }
             Ok(())
         }
@@ -2983,6 +3036,18 @@ where
     Q: FnMut(&str) -> String,
 {
     let quoted = quote_identifier(&field.name);
+    if matches!(
+        dialect,
+        InlinedSqlDialect::DuckDbFile | InlinedSqlDialect::Quack
+    ) && field_contains_variant(field)
+    {
+        // A native VARIANT is read as the bytes of its Parquet Variant
+        // encoding, the form other catalogs inline it in.
+        return Ok(format!(
+            "{} AS {quoted}",
+            duckdb_variant_bytes_expr(&quoted, field, 0)?
+        ));
+    }
     match dialect {
         InlinedSqlDialect::Sqlite | InlinedSqlDialect::Quack => Ok(quoted),
         InlinedSqlDialect::DuckDbFile => {
@@ -3003,6 +3068,81 @@ where
             };
             Ok(expr)
         }
+    }
+}
+
+/// Whether a field is a variant or a nested field with a variant inside.
+pub(crate) fn field_contains_variant(field: &SchemaField) -> bool {
+    matches!(field.ducklake_type, DuckLakeType::Variant)
+        || field.children.iter().any(field_contains_variant)
+}
+
+/// A DuckDB expression that replaces each VARIANT in `expr` with the bytes of
+/// its Parquet Variant encoding, the metadata followed by the value.
+fn duckdb_variant_bytes_expr(expr: &str, field: &SchemaField, depth: usize) -> Result<String> {
+    if !field_contains_variant(field) {
+        return Ok(expr.to_string());
+    }
+    match field.ducklake_type {
+        DuckLakeType::Variant => {
+            let parquet = format!(
+                "(CAST(variant_to_parquet_variant({expr}) AS STRUCT(metadata BLOB, value BLOB)))"
+            );
+            Ok(format!(
+                "CASE WHEN {expr} IS NULL THEN NULL ELSE {parquet}.metadata || {parquet}.value END"
+            ))
+        }
+        DuckLakeType::List => {
+            let element = format!("__ducklake_element_{depth}");
+            let child = field.children.first().ok_or_else(|| {
+                StorageError::Backend(format!("DuckLake list field {} has no child", field.name))
+            })?;
+            Ok(format!(
+                "list_transform({expr}, lambda {element}: {})",
+                duckdb_variant_bytes_expr(&element, child, depth + 1)?
+            ))
+        }
+        DuckLakeType::Struct => {
+            let mut children = Vec::with_capacity(field.children.len());
+            for child in &field.children {
+                let name = sql_string_literal(&child.name);
+                children.push(format!(
+                    "{name}: {}",
+                    duckdb_variant_bytes_expr(
+                        &format!("struct_extract({expr}, {name})"),
+                        child,
+                        depth
+                    )?
+                ));
+            }
+            Ok(format!(
+                "CASE WHEN {expr} IS NULL THEN NULL ELSE {{{}}} END",
+                children.join(", ")
+            ))
+        }
+        DuckLakeType::Map => {
+            let [key, value] = field.children.as_slice() else {
+                return Err(StorageError::Backend(format!(
+                    "DuckLake map field {} must have key and value children",
+                    field.name
+                )));
+            };
+            let keys = format!("map_keys({expr})");
+            let values = format!("map_values({expr})");
+            let list = |child: &SchemaField| SchemaField {
+                ducklake_type: DuckLakeType::List,
+                children: vec![child.clone()],
+                ..child.clone()
+            };
+            Ok(format!(
+                "CASE WHEN {expr} IS NULL THEN NULL ELSE map({}, {}) END",
+                duckdb_variant_bytes_expr(&keys, &list(key), depth)?,
+                duckdb_variant_bytes_expr(&values, &list(value), depth)?
+            ))
+        }
+        ref other => Err(StorageError::Unsupported(format!(
+            "Inlined DuckLake VARIANT inside {other} is not supported"
+        ))),
     }
 }
 
@@ -4340,6 +4480,9 @@ pub(crate) fn inlined_scalar_value(
             let array = typed_array::<BinaryArray>(field, array)?;
             Ok(InlinedScalarValue::Bytes(array.value(row).to_vec()))
         }
+        DuckLakeType::Variant => Ok(InlinedScalarValue::Bytes(encoded_variant_value(
+            field, array, row,
+        )?)),
         DuckLakeType::Uuid => {
             let array = typed_array::<FixedSizeBinaryArray>(field, array)?;
             let source = format!("{context} UUID");
@@ -4352,6 +4495,49 @@ pub(crate) fn inlined_scalar_value(
             "Inlined append writes do not support DuckLake type {other}"
         ))),
     }
+}
+
+/// The variant in `row` of a variant struct array, as DuckLake inlines it:
+/// the variant metadata followed by the variant value.
+fn encoded_variant_value(field: &SchemaField, array: &dyn Array, row: usize) -> Result<Vec<u8>> {
+    let array = typed_array::<arrow::array::StructArray>(field, array)?;
+    let child_bytes = |name: &str| -> Result<&[u8]> {
+        let child = array.column_by_name(name).ok_or_else(|| {
+            StorageError::Backend(format!(
+                "DuckLake variant column {} has no {name} child",
+                field.name
+            ))
+        })?;
+        if let Some(values) = child
+            .as_any()
+            .downcast_ref::<arrow::array::BinaryViewArray>()
+        {
+            return Ok(values.value(row));
+        }
+        if let Some(values) = child.as_any().downcast_ref::<BinaryArray>() {
+            return Ok(values.value(row));
+        }
+        if let Some(values) = child
+            .as_any()
+            .downcast_ref::<arrow::array::LargeBinaryArray>()
+        {
+            return Ok(values.value(row));
+        }
+        Err(StorageError::Backend(format!(
+            "DuckLake variant column {} has a {name} child of type {}",
+            field.name,
+            child.data_type()
+        )))
+    };
+    if array.column_by_name("typed_value").is_some() {
+        return Err(StorageError::Backend(format!(
+            "DuckLake variant column {} must be unshredded before it is inlined",
+            field.name
+        )));
+    }
+    let mut bytes = child_bytes("metadata")?.to_vec();
+    bytes.extend_from_slice(child_bytes("value")?);
+    Ok(bytes)
 }
 
 fn typed_array<'a, T>(field: &SchemaField, array: &'a dyn Array) -> Result<&'a T>

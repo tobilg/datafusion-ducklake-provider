@@ -181,7 +181,7 @@ run_step "Postgres storage live suite" \
   cargo test -p ducklake-storage --features postgres
 
 run_step "Postgres provider live suite" \
-  cargo test -p datafusion-ducklake-provider --no-default-features --features postgres --test postgres_backend
+  cargo test -p datafusion-ducklake-provider --no-default-features --features postgres,variant --test postgres_backend
 
 run_step "Postgres direct upstream DuckLake sqllogictest replay" \
   env DUCKLAKE_UPSTREAM_SQLLOGIC_PROFILES=postgres-minio \

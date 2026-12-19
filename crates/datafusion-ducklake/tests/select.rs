@@ -69,6 +69,9 @@ mod catalog_version;
 mod deletion_vectors;
 #[path = "support/nested_schema.rs"]
 mod nested_schema;
+#[cfg(feature = "variant")]
+#[path = "support/variant.rs"]
+mod variant;
 use uuid::Uuid;
 
 const PARQUET_FIELD_ID_META_KEY: &str = "PARQUET:field_id";
@@ -13029,7 +13032,7 @@ async fn unsupported_catalog_column_types_fail_closed() {
     let err = table.scan(&state, None, &[], None).await.unwrap_err();
     assert!(
         err.to_string()
-            .contains("DuckLake variant reads for column id require Parquet variant decoding"),
+            .contains("schema wants variant (not a legal promotion)"),
         "{err}"
     );
 
@@ -13050,19 +13053,11 @@ async fn unsupported_catalog_column_types_fail_closed() {
     let fixture = NestedPartitionPruningFixture::new();
     set_catalog_column_type(fixture.catalog_path(), "a", "variant");
 
+    // A variant inside a struct is a supported column type.
     let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
-    let table = DuckLakeTable::try_new(backend, "main", "nested_partitioned", None)
+    DuckLakeTable::try_new(backend, "main", "nested_partitioned", None)
         .await
         .unwrap();
-    let ctx = SessionContext::new();
-    let state = ctx.state();
-    let err = table.scan(&state, None, &[], None).await.unwrap_err();
-
-    assert!(
-        err.to_string()
-            .contains("DuckLake variant reads for column s.a require Parquet variant decoding"),
-        "{err}"
-    );
 }
 
 #[tokio::test]
@@ -20444,8 +20439,10 @@ async fn insert_into_writes_binary_uuid_stats_used_for_pruning() {
     assert!(uuid_batches.iter().all(|batch| batch.num_rows() == 0));
 }
 
+/// Plain binary is not a variant: the insert is refused before any file is
+/// written.
 #[tokio::test]
-async fn insert_into_variant_table_fails_before_writing_plain_binary_parquet() {
+async fn insert_into_variant_table_refuses_plain_binary_values() {
     let fixture = VariantAppendUnsupportedFixture::new();
     let ctx = SessionContext::new();
     let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
@@ -20456,17 +20453,16 @@ async fn insert_into_variant_table_fails_before_writing_plain_binary_parquet() {
         .unwrap();
     register_variant_binary_source(&ctx);
 
-    let err = ctx
+    let err = match ctx
         .sql("INSERT INTO variant_append_unsupported SELECT v FROM variant_binary_source")
         .await
-        .unwrap()
-        .collect()
-        .await
-        .unwrap_err();
+    {
+        Ok(frame) => frame.collect().await.unwrap_err(),
+        Err(err) => err,
+    };
     assert!(
-        err.to_string().contains(
-            "DuckLake append writes for variant column v require Parquet variant encoding"
-        ),
+        err.to_string()
+            .contains("Cannot automatically convert Binary to Struct"),
         "{err}"
     );
 

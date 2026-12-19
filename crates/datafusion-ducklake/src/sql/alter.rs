@@ -2416,6 +2416,7 @@ fn ducklake_type_from_custom_sql_type(name: &ObjectName) -> Result<String> {
         "JSON" => "json",
         "BLOB" => "blob",
         "VARCHAR" | "TEXT" => "varchar",
+        "VARIANT" => "variant",
         _ => {
             return Err(DataFusionError::NotImplemented(format!(
                 "DuckLake ADD COLUMN custom type {raw} is not supported"

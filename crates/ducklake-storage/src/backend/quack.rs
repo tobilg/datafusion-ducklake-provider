@@ -1666,10 +1666,17 @@ impl_inlined_scalar_value_encoder!(
         float32(value) => quack_inlined_float_value(value.is_finite(), value.to_string(), "FLOAT"),
         float64(value) => quack_inlined_float_value(value.is_finite(), value.to_string(), "DOUBLE"),
         text(field, value) => quack_inlined_text_value(field, value),
-        bytes(_field, value) => Ok(format!(
-            "from_hex({})",
-            sql_string_literal(&crate::hex_encode_bytes(&value))
-        )),
+        bytes(field, value) => {
+            let bytes = format!(
+                "from_hex({})",
+                sql_string_literal(&crate::hex_encode_bytes(&value))
+            );
+            Ok(if matches!(field.ducklake_type, DuckLakeType::Variant) {
+                format!("variant_bytes_to_variant({bytes})")
+            } else {
+                bytes
+            })
+        },
     }
 );
 
@@ -2450,6 +2457,10 @@ impl CatalogBackend for QuackCatalog {
     impl_async_inlined_read_methods!();
 
     impl_catalog_backend_commit_methods!();
+
+    fn inlines_variant_natively(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]

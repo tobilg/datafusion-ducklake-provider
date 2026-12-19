@@ -31,6 +31,20 @@ The Rust crates follow semantic versioning. The project is licensed under MIT.
   (`TIMESTAMPTZ_NS` and `"NULL"` in `ALTER TABLE ... ADD COLUMN`).
 - Added the `epoch_year`, `epoch_month`, `epoch_day` and `epoch_hour`
   partition transforms for `1.1` catalogs.
+- Added DuckLake `variant` columns through `datafusion-variant`, behind the
+  new `variant` cargo feature of the provider and the CLI, which is on by
+  default. Variants are read from Parquet files, shredded or not and also
+  inside lists, structs and maps, and from the inlined data of every backend.
+  Top-level variant columns are written to Parquet shredded as DuckDB shreds
+  them, with `ducklake_file_variant_stats` rows and `extra_stats`, and
+  filters on `variant_get` and `v:field` paths skip data files by those
+  stats. Rows are inlined natively in DuckDB-file and Quack catalogs and as
+  Parquet Variant bytes in SQLite and Postgres `1.1` catalogs.
+  `DuckLakeSessionContext` registers the `datafusion-variant` functions, and
+  `register_ducklake_variant_support` registers them in a plain
+  `SessionContext`. `CatalogBackend` gains `inlines_variant_natively`.
+- Float and double column statistics are now written as DuckDB writes them,
+  such as `0.0`, `2.5` and `1e+20`.
 - Added `COMMENT ON COLUMN` for view columns on SQLite-backed `1.1` catalogs.
 - Deletion vector (Puffin) files that hold the deletes of several snapshots
   are now read, and flushing inlined deletes of several snapshots writes one

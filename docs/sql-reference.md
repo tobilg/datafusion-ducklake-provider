@@ -1071,6 +1071,57 @@ COMMENT ON COLUMN lake.main.v_numbers.name IS NULL;
 In a `1.0` catalog this fails with
 `DuckLake 1.0 does not support COMMENT ON COLUMN for views`.
 
+## Variant Columns
+
+With the `variant` cargo feature, which is on by default,
+`DuckLakeSessionContext` registers the types and functions of
+[`datafusion-variant`](https://crates.io/crates/datafusion-variant). A plain
+`SessionContext` gets them from `register_ducklake_variant_support`.
+
+```sql
+CREATE TABLE lake.main.events (id INT, payload VARIANT);
+INSERT INTO lake.main.events VALUES
+  (1, parse_json('{"user": "ada", "tags": ["a", "b"], "n": 3}')),
+  (2, parse_json('{"user": "bob", "n": 12}'));
+SELECT id,
+       payload:user::VARCHAR AS user,
+       variant_get(payload, '$.tags[0]', 'VARCHAR') AS first_tag,
+       to_json(payload) AS json
+FROM lake.main.events;
+```
+
+- `parse_json(text)` builds a variant from JSON, and `to_json(v)` renders one
+  as JSON.
+- `variant_get(v, path)` returns the variant at `path`, and
+  `variant_get(v, path, type)` casts it to a SQL type. A path starts with `$`
+  and continues with `.field`, `['field']` and `[n]` steps.
+  `try_variant_get` returns `NULL` instead of failing on a value it cannot
+  cast.
+- `v:field` is `variant_get(v, '$.field')`, and a cast of it, such as
+  `v:n::BIGINT`, is the typed `variant_get`.
+
+A variant column is exposed as the Parquet Variant layout: a struct of
+`metadata` and `value` binary children tagged with the `arrow.parquet.variant`
+extension type.
+
+### Writing Variant Columns
+
+A top-level variant column is written to Parquet shredded as DuckDB shreds
+it. For each path the most common value type of the file's first row group
+becomes a typed column; values of another type stay in the variant's `value`.
+Each path whose values are all shredded or `NULL` gets a
+`ducklake_file_variant_stats` row and an entry in the column's `extra_stats`.
+A filter on `variant_get(v, path, type)` or `v:field::type` uses these stats
+to skip data files.
+
+Rows are inlined when the catalog can hold a variant: natively in DuckDB-file
+and Quack catalogs, and as Parquet Variant bytes in SQLite and Postgres
+catalogs at DuckLake `1.1`. A `1.0` SQLite or Postgres catalog writes them to
+data files, as DuckDB does.
+
+A variant inside a list, struct or map is read but not written. See
+[known-limitations.md](known-limitations.md#variant).
+
 ## Alter Table
 
 Use `ducklake_sql` for DuckLake-specific `ALTER TABLE` coverage, especially

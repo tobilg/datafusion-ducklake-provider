@@ -622,6 +622,110 @@ async fn duckdb_produced_postgres_schema_evolution_matches_datafusion() {
     fixture.cleanup().await;
 }
 
+/// Variant values DuckDB writes to a Postgres catalog, inlined as BYTEA and
+/// in data files, read by the provider; the provider's inlined and file
+/// writes read by DuckDB.
+#[cfg(feature = "variant")]
+#[tokio::test]
+async fn postgres_backend_reads_and_writes_variant_values() {
+    let Some(fixture) = DuckDbPostgresFixture::try_new_with_table_sql_and_inlining_limit(
+        "CREATE TABLE lake.pg_variants(id INTEGER, v VARIANT); \
+         INSERT INTO lake.pg_variants VALUES \
+             (1, {'a': 1, 'b': [1, 2]}::VARIANT), (2, 'x'::VARIANT), (3, NULL); \
+         CALL lake.set_option('data_inlining_row_limit', 0); \
+         INSERT INTO lake.pg_variants VALUES (4, 2.5::DOUBLE::VARIANT); \
+         CALL lake.set_option('data_inlining_row_limit', 10);",
+        10,
+    )
+    .await
+    else {
+        return;
+    };
+    let ctx = datafusion_ducklake_provider::DuckLakeSessionContext::new();
+    ducklake_sql(
+        &ctx,
+        &format!(
+            "ATTACH 'ducklake:postgres:{}' AS lake (DATA_PATH '{}', METADATA_SCHEMA '{}')",
+            escape_sql_literal(fixture.dsn()),
+            escape_sql_path(&fixture.data_path),
+            escape_sql_literal(fixture.metadata_schema()),
+        ),
+    )
+    .await
+    .unwrap()
+    .collect()
+    .await
+    .unwrap();
+    let json_rows = |ctx: &SessionContext, sql: &str| {
+        let ctx = ctx.clone();
+        let sql = sql.to_string();
+        async move {
+            ducklake_sql(&ctx, &sql)
+                .await
+                .unwrap()
+                .collect()
+                .await
+                .unwrap()
+                .iter()
+                .flat_map(|batch| string_values(batch.column(0).as_ref()))
+                .collect::<Vec<_>>()
+        }
+    };
+    let select = "SELECT CAST(id AS VARCHAR) || '|' || coalesce(to_json(v), '') \
+                  FROM lake.main.pg_variants ORDER BY id";
+    assert_eq!(
+        json_rows(&ctx, select).await,
+        ["1|{\"a\":1,\"b\":[1,2]}", "2|\"x\"", "3|", "4|2.5"]
+    );
+
+    ducklake_sql(
+        &ctx,
+        "INSERT INTO lake.main.pg_variants VALUES (5, parse_json('{\"z\": [true, null]}'))",
+    )
+    .await
+    .unwrap()
+    .collect()
+    .await
+    .unwrap();
+    let expected = [
+        "1|{\"a\":1,\"b\":[1,2]}",
+        "2|\"x\"",
+        "3|",
+        "4|2.5",
+        "5|{\"z\":[true,null]}",
+    ];
+    assert_eq!(json_rows(&ctx, select).await, expected);
+    let duckdb_rows = fixture
+        .run_duckdb(&format!(
+            "LOAD postgres; LOAD ducklake; \
+             ATTACH 'ducklake:postgres:{}' AS lake (DATA_PATH '{}', METADATA_SCHEMA '{}'); \
+             SELECT count(*) FROM __ducklake_metadata_lake.ducklake_data_file; \
+             SELECT id || '|' || coalesce(v::JSON::VARCHAR, '') FROM lake.pg_variants ORDER BY id;",
+            escape_sql_literal(fixture.dsn()),
+            escape_sql_path(&fixture.data_path),
+            escape_sql_literal(fixture.metadata_schema()),
+        ))
+        .unwrap();
+    let duckdb_rows = duckdb_rows
+        .lines()
+        .map(|line| {
+            line.strip_prefix('"')
+                .and_then(|line| line.strip_suffix('"'))
+                .map_or_else(|| line.to_string(), |line| line.replace("\"\"", "\""))
+        })
+        .collect::<Vec<_>>();
+    // A 1.1 catalog inlines the new row. A 1.0 catalog cannot inline a
+    // variant in Postgres, so each insert, DuckDB's included, wrote a file.
+    let data_files = if duckdb_oracle_format_version() == "1.0" {
+        "3"
+    } else {
+        "1"
+    };
+    assert_eq!(duckdb_rows[0], data_files);
+    assert_eq!(duckdb_rows[1..], expected);
+    fixture.cleanup().await;
+}
+
 #[tokio::test]
 async fn postgres_backend_reads_latest_and_versioned_snapshots() {
     let Some(fixture) = PostgresFixture::try_new().await else {

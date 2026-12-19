@@ -437,7 +437,7 @@ fn variant_table_extra_stats_created_from_consistent_appended_files() {
     assert_eq!(entry["min"], "10");
     assert_eq!(entry["max"], "30");
     assert_eq!(entry["null_count"], 1);
-    assert_eq!(entry["num_values"], 3);
+    assert_eq!(entry["num_values"], 4);
     assert_eq!(entry["column_size_bytes"], 12);
     assert_eq!(entry["any_valid"], true);
 }

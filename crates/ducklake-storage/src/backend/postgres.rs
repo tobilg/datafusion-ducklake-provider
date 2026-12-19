@@ -911,7 +911,9 @@ fn postgres_inlined_bytes_value(
     value: Vec<u8>,
 ) -> Result<Box<dyn ToSql + Sync + Send>> {
     match field.ducklake_type {
-        ducklake_catalog::DuckLakeType::Blob => Ok(Box::new(value)),
+        ducklake_catalog::DuckLakeType::Blob | ducklake_catalog::DuckLakeType::Variant => {
+            Ok(Box::new(value))
+        }
         ref other => Err(StorageError::Unsupported(format!(
             "PostgreSQL inlined append cannot encode DuckLake type {other} as bytes"
         ))),
@@ -947,7 +949,9 @@ fn postgres_inlined_null_value(field: &SchemaField) -> Result<Box<dyn ToSql + Sy
         | ducklake_catalog::DuckLakeType::Uuid => Ok(Box::new(Option::<String>::None)),
         ducklake_catalog::DuckLakeType::Float32 => Ok(Box::new(Option::<f32>::None)),
         ducklake_catalog::DuckLakeType::Float64 => Ok(Box::new(Option::<f64>::None)),
-        ducklake_catalog::DuckLakeType::Blob => Ok(Box::new(Option::<Vec<u8>>::None)),
+        ducklake_catalog::DuckLakeType::Blob | ducklake_catalog::DuckLakeType::Variant => {
+            Ok(Box::new(Option::<Vec<u8>>::None))
+        }
         ducklake_catalog::DuckLakeType::Varchar | ducklake_catalog::DuckLakeType::Json => {
             Ok(Box::new(Option::<Vec<u8>>::None))
         }

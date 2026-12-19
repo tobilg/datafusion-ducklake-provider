@@ -412,6 +412,10 @@ impl CatalogBackend for DuckDbCatalog {
 
     impl_catalog_backend_commit_methods!();
 
+    fn inlines_variant_natively(&self) -> bool {
+        true
+    }
+
     impl_embedded_catalog_maintenance_methods!(with_write_conn, |conn| conn
         .transaction()
         .map_err(sql_err));
@@ -438,6 +442,9 @@ impl_embedded_insert_inlined_batches_helper!(
 );
 
 fn duckdb_inlined_insert_placeholder(field: &SchemaField) -> Result<String> {
+    if matches!(field.ducklake_type, ducklake_catalog::DuckLakeType::Variant) {
+        return Ok("variant_bytes_to_variant(CAST(? AS BLOB))".into());
+    }
     if duckdb_inlined_value_needs_cast(field) {
         Ok(format!(
             "CAST(? AS {})",

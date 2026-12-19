@@ -449,11 +449,9 @@ unencrypted DuckLake catalogs with this release.
 
 ### DuckLake Variant
 
-DataFusion scans, append, update, and merge-adjacent compaction paths reject
-DuckLake tables containing `variant` columns before reading or writing Parquet
-data files. Full variant support requires Parquet variant decoding/encoding and
-DuckDB-equivalent value plus shredded-field statistics semantics; plain Arrow
-`Binary` output is not a valid replacement.
+Variant columns are read and written with the default `variant` feature. A
+variant inside a list, struct or map is read but not written. See
+[known-limitations.md](known-limitations.md#variant).
 
 ### NOT NULL Constraints
 

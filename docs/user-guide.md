@@ -525,7 +525,8 @@ CALL ducklake_flush_inlined_data('lake');
 ```
 
 Generated columns, primary/unique/foreign-key/check constraints, unsupported
-data-file formats, encrypted files, and unsupported variant writes fail closed.
+data-file formats, encrypted files, and writes of variants inside lists,
+structs or maps fail closed.
 
 To register an existing local Parquet file without rewriting it, use the
 DuckDB-shaped `ducklake_add_data_files` SQL helper through

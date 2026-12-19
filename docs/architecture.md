@@ -262,7 +262,8 @@ references. The default provider schema hides virtual columns so ordinary
 Unsupported DuckLake features should fail before producing incompatible results
 or metadata. Current explicit fail-closed areas include encrypted catalogs,
 encrypted data/delete files, unsupported data-file formats, unknown delete-file
-formats, unsupported variant writes, and unsupported Quack wire payloads.
+formats, writes of variants inside lists, structs or maps, and unsupported
+Quack wire payloads.
 
 Unsupported behavior is documented in `docs/known-limitations.md` and guarded
 by tests where possible.

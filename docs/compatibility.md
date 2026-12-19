@@ -131,7 +131,7 @@ DuckLake convenience SQL. Normal DataFusion SQL still runs through DataFusion.
 | Inlined data | Supported | Reads, writes, flush, cleanup, and Quack conversion paths are covered by targeted and oracle tests. |
 | Partition metadata | Supported | Partition DDL, metadata persistence, and partition-aware maintenance paths are covered by oracle tests. The `epoch_*` transforms need a `1.1` catalog. |
 | Sort metadata | Supported | Sorted-by metadata and sort-aware write/compaction paths are implemented for documented shapes. |
-| Variant | Not supported | Tables with DuckLake `variant` columns are rejected for scans and writes. |
+| Variant | Supported subset | With the `variant` feature (on by default). Read from Parquet files, shredded or not and also inside lists, structs and maps, and from inlined data of every backend. Top-level variant columns are written to Parquet shredded as DuckDB shreds them, with `ducklake_file_variant_stats` and `extra_stats`, and inlined natively in DuckDB-file and Quack catalogs and as Parquet Variant bytes in SQLite and Postgres `1.1` catalogs. Variants inside lists, structs or maps are not written. See [known-limitations.md](known-limitations.md#variant). |
 | Encryption | Not supported | Encrypted catalogs and encrypted data/delete files fail closed; no key lookup or decryption is attempted. |
 | Non-Parquet data/delete formats | Not supported | Unsupported file formats fail closed. |
 
@@ -217,7 +217,7 @@ worktree. The command rejects an already-dirty worktree unless
    `datafusion-ducklake-cli`. Full package verification for the latter three
    requires the lower-level crates to be available in the target registry.
 9. Keep unsupported behavior documented in [known-limitations.md](known-limitations.md),
-   especially fail-closed encryption, variant, secret-backed attach, and Quack
+   especially fail-closed encryption, variant limits, secret-backed attach, and Quack
    protocol caveats.
 
 CI automates step 8 for `v*` tags through the `publish-crates` job after the

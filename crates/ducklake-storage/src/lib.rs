@@ -678,6 +678,13 @@ pub trait CatalogBackend: Send + Sync {
         false
     }
 
+    /// Whether the catalog database has a native VARIANT type for inlined
+    /// data. Catalogs without one (SQLite, Postgres) inline a variant as the
+    /// bytes of its Parquet Variant encoding, which needs DuckLake 1.1.
+    fn inlines_variant_natively(&self) -> bool {
+        false
+    }
+
     async fn commit_append_inlined_data(
         &self,
         _append: InlinedDataAppendCommit,

@@ -1746,13 +1746,6 @@ where
         let no_partition_values = Vec::new();
 
         let pruned_files = prune_files_for_filters(&plan, filters);
-        if (!pruned_files.is_empty() || !plan.inlined.is_empty())
-            && let Some(path) = first_variant_field_path(&plan.schema.columns, None)
-        {
-            return Err(DataFusionError::NotImplemented(format!(
-                "DuckLake variant reads for column {path} require Parquet variant decoding and shredded stats support"
-            )));
-        }
         let target_partitions = state.config().target_partitions().max(1);
         let stats_by_file_col: HashMap<(DataFileId, ColumnId), &FileColumnStats> = plan
             .stats
@@ -1796,7 +1789,8 @@ where
                 || reasons.inlined_deletions
                 || reasons.snapshot_filter
                 || reasons.remap
-                || reasons.virtual_columns;
+                || reasons.virtual_columns
+                || reasons.variant;
 
             if materialize_file {
                 ensure_materialized_remap_supported(&plan.schema, &remap, &physical)?;
@@ -1971,6 +1965,7 @@ async fn classify_scan_file(
         snapshot_filter: file.snapshot_row_filter.is_some(),
         remap: remap_requires_materialization(&remap, &physical),
         virtual_columns: include_virtual_columns,
+        variant: first_variant_field_path(&table_schema.columns, None).is_some(),
     };
     Ok(ClassifiedScanFile {
         file_index,
@@ -2498,7 +2493,10 @@ where
         let mut inline_batches = Vec::new();
         let mut inline_rows = 0_usize;
         let mut inline_candidate = self.backend.supports_inlined_appends()
-            && append_inlining_supported_by_provider(&plan.schema)
+            && append_inlining_supported_by_provider(
+                &plan.schema,
+                variant_inlining(self.backend.inlines_variant_natively(), &metadata),
+            )
             && data_inlining_row_limit > 0;
 
         while let Some(batch) = data.next().await.transpose()? {
@@ -2961,11 +2959,19 @@ fn estimated_record_batch_row_size(batch: &RecordBatch) -> usize {
         .max(1)
 }
 
+/// Parquet files hold top-level variant columns only, as in DuckDB: a
+/// variant inside a struct, list or map cannot be written to a data file.
 fn ensure_parquet_data_write_supported_schema(schema: &TableSchema, operation: &str) -> Result<()> {
-    if let Some(path) = first_variant_field_path(&schema.columns, None) {
-        return Err(DataFusionError::NotImplemented(format!(
-            "DuckLake {operation} for variant column {path} require Parquet variant encoding and shredded stats support"
-        )));
+    for column in &schema.columns {
+        if matches!(column.ducklake_type, DuckLakeType::Variant) {
+            continue;
+        }
+        if let Some(path) = first_variant_field_path(&column.children, Some(&column.name)) {
+            return Err(DataFusionError::NotImplemented(format!(
+                "DuckLake {operation} cannot write variant field {path} to a Parquet file: \
+                 only top-level variant columns can be written to data files"
+            )));
+        }
     }
     Ok(())
 }
@@ -3286,13 +3292,23 @@ fn records_v1_1_metadata(metadata: &CatalogMetadata) -> bool {
         .is_ok_and(|version| version.supports_v1_1_metadata())
 }
 
+/// How many rows pick the shredded layout of a file's variant columns:
+/// DuckDB picks it from one row group of this many rows.
+const VARIANT_SHREDDING_SAMPLE_ROWS: usize = 122_880;
+
 struct PendingAppendFile {
     data_file_id: DataFileId,
     relative_path: String,
     resolved_write_path: ducklake_storage::ResolvedObjectStorePath,
     temp_path: TempPath,
     writer_schema: SchemaRef,
-    writer: ArrowWriter<BufWriter<fs::File>>,
+    /// Created with the first batch written when the file has variant
+    /// columns, whose shredded layout depends on their values.
+    writer: Option<ArrowWriter<BufWriter<fs::File>>>,
+    output: Option<fs::File>,
+    /// The schema the Parquet writer was created with.
+    parquet_schema: Option<SchemaRef>,
+    variant_columns: Vec<VariantWriteColumn>,
     write_snapshot_column: bool,
     write_row_id_column: bool,
     begin_snapshot: Option<SnapshotId>,
@@ -3306,6 +3322,10 @@ struct PendingAppendFile {
     partition_values: Option<AppendPartitionCollector>,
     sort: Option<DuckLakeWriteSort>,
     buffered_batches: Vec<RecordBatch>,
+    /// Batches held until enough rows are seen to pick how the variant
+    /// columns are shredded.
+    variant_sample: Vec<RecordBatch>,
+    variant_sample_rows: usize,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -3409,6 +3429,7 @@ pub(crate) fn stage_create_table_data(
     input_schema: &SchemaRef,
     batches: &[RecordBatch],
     supports_inlined_appends: bool,
+    inlines_variant_natively: bool,
     session_default_data_inlining_row_limit: usize,
 ) -> Result<StagedCreateTableData> {
     if batches.is_empty() {
@@ -3417,7 +3438,10 @@ pub(crate) fn stage_create_table_data(
 
     let table_schema = create_table_schema_from_columns(table_id, latest_snapshot, columns)?;
     let schema_id = schema_entry.schema_id;
-    let can_inline_schema = append_inlining_supported_by_provider(&table_schema);
+    let can_inline_schema = append_inlining_supported_by_provider(
+        &table_schema,
+        variant_inlining(inlines_variant_natively, metadata),
+    );
     let write_schema = arrow_schema_of(&table_schema)?;
     if input_schema.fields().len() != write_schema.fields().len() {
         return Err(DataFusionError::Plan(format!(
@@ -3625,15 +3649,23 @@ impl PendingAppendFile {
         let staged_file = NamedTempFile::new().map_err(DataFusionError::IoError)?;
         let file = staged_file.reopen().map_err(DataFusionError::IoError)?;
         let temp_path = staged_file.into_temp_path();
-        let writer = ArrowWriter::try_new(BufWriter::new(file), Arc::clone(&writer_schema), None)
-            .map_err(|err| DataFusionError::External(Box::new(err)))?;
+        let variant_columns = VariantWriteColumn::for_schema(table_id, data_file_id, table_schema);
+        let (writer, output) = if variant_columns.is_empty() {
+            (Some(new_parquet_writer(file, &writer_schema)?), None)
+        } else {
+            (None, Some(file))
+        };
+        let parquet_schema = writer.is_some().then(|| Arc::clone(&writer_schema));
         Ok(Self {
             data_file_id,
             relative_path,
             resolved_write_path,
             temp_path,
             writer_schema,
+            parquet_schema,
             writer,
+            output,
+            variant_columns,
             write_snapshot_column: metadata.write_snapshot_column,
             write_row_id_column: metadata.write_row_id_column,
             begin_snapshot: metadata.begin_snapshot,
@@ -3646,6 +3678,8 @@ impl PendingAppendFile {
             partition_values,
             sort: metadata.sort,
             buffered_batches: Vec::new(),
+            variant_sample: Vec::new(),
+            variant_sample_rows: 0,
         })
     }
 
@@ -3763,10 +3797,119 @@ impl PendingAppendFile {
             self.buffered_batches.push(write_batch);
             Ok(())
         } else {
-            self.writer
-                .write(&write_batch)
-                .map_err(|err| DataFusionError::External(Box::new(err)))
+            self.write_parquet(&write_batch)
         }
+    }
+
+    /// Writes a batch to the Parquet file, shredding its variant columns.
+    /// Until the shredded layout is picked, batches are held in a sample.
+    fn write_parquet(&mut self, batch: &RecordBatch) -> Result<()> {
+        if self.variant_columns.is_empty() {
+            return self
+                .writer()?
+                .write(batch)
+                .map_err(|err| DataFusionError::External(Box::new(err)));
+        }
+        if self.writer.is_none() {
+            self.variant_sample.push(batch.clone());
+            self.variant_sample_rows += batch.num_rows();
+            if self.variant_sample_rows < VARIANT_SHREDDING_SAMPLE_ROWS {
+                return Ok(());
+            }
+            return self.write_variant_sample();
+        }
+        let batch = self.shred_variant_columns(batch)?;
+        self.writer()?
+            .write(&batch)
+            .map_err(|err| DataFusionError::External(Box::new(err)))
+    }
+
+    /// Picks the shredded layout of the variant columns from the sampled
+    /// batches, and writes them.
+    fn write_variant_sample(&mut self) -> Result<()> {
+        let batches = std::mem::take(&mut self.variant_sample);
+        self.variant_sample_rows = 0;
+        let Some(first) = batches.first() else {
+            return Ok(());
+        };
+        let sample = concat_batches(&first.schema(), &batches).map_err(DataFusionError::from)?;
+        let sample = self.shred_variant_columns(&sample)?;
+        self.writer()?
+            .write(&sample)
+            .map_err(|err| DataFusionError::External(Box::new(err)))
+    }
+
+    /// Replaces the variant columns of a batch with their shredded form. The
+    /// first batch, the variant sample, decides how each column is shredded
+    /// and creates the writer.
+    fn shred_variant_columns(&mut self, batch: &RecordBatch) -> Result<RecordBatch> {
+        let mut columns = batch.columns().to_vec();
+        for column in &mut self.variant_columns {
+            let array = &columns[column.index];
+            let shredding_type = match &column.shredding_type {
+                Some(shredding_type) => shredding_type.clone(),
+                None => {
+                    let shredding_type = crate::variant::infer_shredding_type(array)?;
+                    column.shredding_type = Some(shredding_type.clone());
+                    shredding_type
+                }
+            };
+            let shredded = crate::variant::shred_variant_array(array, shredding_type.as_ref())?;
+            column.record(&shredded)?;
+            columns[column.index] = shredded;
+        }
+        let fields = batch
+            .schema()
+            .fields()
+            .iter()
+            .zip(&columns)
+            .map(|(field, column)| {
+                if field.data_type() == column.data_type() {
+                    Arc::clone(field)
+                } else {
+                    Arc::new(
+                        field
+                            .as_ref()
+                            .clone()
+                            .with_data_type(column.data_type().clone()),
+                    )
+                }
+            })
+            .collect::<Vec<_>>();
+        let schema = match (&self.writer, &self.parquet_schema) {
+            (Some(_), Some(schema)) => Arc::clone(schema),
+            _ => {
+                let schema = Arc::new(Schema::new_with_metadata(
+                    fields,
+                    batch.schema().metadata().clone(),
+                ));
+                let output = self.output.take().ok_or_else(|| {
+                    DataFusionError::Internal("DuckLake Parquet output already taken".into())
+                })?;
+                self.writer = Some(new_parquet_writer(output, &schema)?);
+                self.parquet_schema = Some(Arc::clone(&schema));
+                schema
+            }
+        };
+        RecordBatch::try_new(schema, columns).map_err(|err| {
+            DataFusionError::Execution(format!(
+                "DuckLake could not write shredded variant values: {err}"
+            ))
+        })
+    }
+
+    fn writer(&mut self) -> Result<&mut ArrowWriter<BufWriter<fs::File>>> {
+        if self.writer.is_none() {
+            // No rows were written: the file holds the unshredded layout.
+            let output = self.output.take().ok_or_else(|| {
+                DataFusionError::Internal("DuckLake Parquet output already taken".into())
+            })?;
+            self.writer = Some(new_parquet_writer(output, &self.writer_schema)?);
+            self.parquet_schema = Some(Arc::clone(&self.writer_schema));
+        }
+        self.writer
+            .as_mut()
+            .ok_or_else(|| DataFusionError::Internal("DuckLake Parquet writer missing".into()))
     }
 
     fn should_rotate(&self, target_file_size_bytes: usize) -> bool {
@@ -3777,10 +3920,11 @@ impl PendingAppendFile {
     }
 
     fn estimated_size_bytes(&self) -> Option<usize> {
-        let parquet_estimate = self
-            .writer
-            .bytes_written()
-            .checked_add(self.writer.in_progress_size())?;
+        let parquet_estimate = self.writer.as_ref().map_or(Some(0), |writer| {
+            writer
+                .bytes_written()
+                .checked_add(writer.in_progress_size())
+        })?;
         Some(parquet_estimate.max(self.estimated_size_floor_bytes))
     }
 
@@ -3799,22 +3943,27 @@ impl PendingAppendFile {
                     .map_err(DataFusionError::from)?
             };
             let sorted = sort.sort_batch(&batch)?;
-            self.writer
-                .write(&sorted)
-                .map_err(|err| DataFusionError::External(Box::new(err)))?;
+            self.write_parquet(&sorted)?;
             self.buffered_batches.clear();
         }
+        self.write_variant_sample()?;
         // Flushing closes the last row group, so the count is final.
-        self.writer
+        let records_v1_1_metadata = self.records_v1_1_metadata;
+        let writer = self.writer()?;
+        writer
             .flush()
             .map_err(|err| DataFusionError::External(Box::new(err)))?;
-        let row_group_count = self
-            .records_v1_1_metadata
-            .then(|| i64::try_from(self.writer.flushed_row_groups().len()))
+        let flushed_row_groups = writer.flushed_row_groups();
+        let row_group_count = records_v1_1_metadata
+            .then(|| i64::try_from(flushed_row_groups.len()))
             .transpose()
             .map_err(|_| DataFusionError::Execution("append row group count overflow".into()))?;
-        let mut output = self
+        let column_sizes = parquet_column_sizes(flushed_row_groups);
+        let writer = self
             .writer
+            .take()
+            .ok_or_else(|| DataFusionError::Internal("DuckLake Parquet writer missing".into()))?;
+        let mut output = writer
             .into_inner()
             .map_err(|err| DataFusionError::External(Box::new(err)))?;
         output.flush().map_err(DataFusionError::IoError)?;
@@ -3838,6 +3987,29 @@ impl PendingAppendFile {
             })
             .transpose()?
             .unwrap_or_default();
+        let mut column_stats = self
+            .column_stats
+            .into_file_stats(self.records_v1_1_metadata);
+        let mut variant_stats = Vec::new();
+        for column in self.variant_columns {
+            let column_id = column.column_id;
+            let stats = column.into_file_variant_stats(&column_sizes);
+            // DuckDB keeps a variant column's stats in its shredded paths.
+            if let Some(entry) = column_stats
+                .iter_mut()
+                .find(|entry| entry.column_id == column_id)
+            {
+                entry.value_count = None;
+                entry.null_count = None;
+                entry.min_value = None;
+                entry.max_value = None;
+                entry.contains_nan = None;
+                entry.min_is_exact = None;
+                entry.max_is_exact = None;
+                entry.extra_stats = ducklake_catalog::variant_file_extra_stats(&stats);
+            }
+            variant_stats.extend(stats);
+        }
 
         Ok(StagedAppendFile {
             table_id,
@@ -3851,10 +4023,8 @@ impl PendingAppendFile {
             footer_size: None,
             row_id_start: self.row_id_start,
             explicit_row_ids: self.write_row_id_column,
-            column_stats: self
-                .column_stats
-                .into_file_stats(self.records_v1_1_metadata),
-            variant_stats: Vec::new(),
+            column_stats,
+            variant_stats,
             row_group_count,
             partition_id,
             partition_values,
@@ -3863,6 +4033,196 @@ impl PendingAppendFile {
             partial_max: self.partial_max,
         })
     }
+}
+
+fn new_parquet_writer(
+    file: fs::File,
+    schema: &SchemaRef,
+) -> Result<ArrowWriter<BufWriter<fs::File>>> {
+    ArrowWriter::try_new(BufWriter::new(file), Arc::clone(schema), None)
+        .map_err(|err| DataFusionError::External(Box::new(err)))
+}
+
+/// The compressed size of each Parquet column, summed over row groups.
+fn parquet_column_sizes(
+    row_groups: &[parquet::file::metadata::RowGroupMetaData],
+) -> Vec<(Vec<String>, i64)> {
+    let mut sizes: Vec<(Vec<String>, i64)> = Vec::new();
+    for row_group in row_groups {
+        for column in row_group.columns() {
+            let path = column.column_path().parts();
+            match sizes.iter_mut().find(|(seen, _)| seen.as_slice() == path) {
+                Some((_, size)) => *size = size.saturating_add(column.compressed_size()),
+                None => sizes.push((path.to_vec(), column.compressed_size())),
+            }
+        }
+    }
+    sizes
+}
+
+/// A top-level variant column of a Parquet file being written, with the
+/// stats of its shredded paths.
+#[derive(Debug)]
+struct VariantWriteColumn {
+    table_id: TableId,
+    data_file_id: DataFileId,
+    column_id: ColumnId,
+    /// The column's position in the written batches.
+    index: usize,
+    name: String,
+    /// Picked from the first batch: the type the column is shredded to, or
+    /// `None` when it is written unshredded.
+    shredding_type: Option<Option<DataType>>,
+    paths: Vec<VariantPathWriteStats>,
+}
+
+#[derive(Debug)]
+struct VariantPathWriteStats {
+    path: String,
+    parquet_path: Vec<Option<String>>,
+    stats: AppendColumnStats,
+    complete: bool,
+}
+
+impl VariantWriteColumn {
+    fn for_schema(table_id: TableId, data_file_id: DataFileId, schema: &TableSchema) -> Vec<Self> {
+        schema
+            .columns
+            .iter()
+            .enumerate()
+            .filter(|(_, field)| matches!(field.ducklake_type, DuckLakeType::Variant))
+            .map(|(index, field)| Self {
+                table_id,
+                data_file_id,
+                column_id: field.field_id,
+                index,
+                name: field.name.clone(),
+                shredding_type: None,
+                paths: Vec::new(),
+            })
+            .collect()
+    }
+
+    fn record(&mut self, shredded: &ArrayRef) -> Result<()> {
+        for path in crate::variant::shredded_paths(&self.name, shredded)? {
+            let Some(ducklake_type) = shredded_variant_ducklake_type(path.values.data_type())
+            else {
+                continue;
+            };
+            let index = match self.paths.iter().position(|seen| seen.path == path.path) {
+                Some(index) => index,
+                None => {
+                    self.paths.push(VariantPathWriteStats {
+                        path: path.path.clone(),
+                        parquet_path: path.parquet_path.clone(),
+                        stats: AppendColumnStats::new(
+                            self.table_id,
+                            self.data_file_id,
+                            self.column_id,
+                            ducklake_type,
+                        ),
+                        complete: true,
+                    });
+                    self.paths.len() - 1
+                }
+            };
+            let entry = &mut self.paths[index];
+            entry.complete &= path.complete;
+            if !entry.complete {
+                continue;
+            }
+            let values = shredded_variant_stats_array(&path.values)?;
+            entry.stats.record_counts(values.len(), &path.present)?;
+            entry
+                .stats
+                .record_min_max(values.as_ref(), Some(&path.present))?;
+        }
+        Ok(())
+    }
+
+    /// The stats of the paths whose every value is shredded.
+    fn into_file_variant_stats(self, column_sizes: &[(Vec<String>, i64)]) -> Vec<FileVariantStats> {
+        self.paths
+            .into_iter()
+            .filter(|path| path.complete)
+            .map(|path| {
+                let column_size_bytes = column_sizes
+                    .iter()
+                    .filter(|(parts, _)| {
+                        parts.len() == path.parquet_path.len()
+                            && parts
+                                .iter()
+                                .zip(&path.parquet_path)
+                                .all(|(part, expected)| {
+                                    expected.as_ref().is_none_or(|expected| expected == part)
+                                })
+                    })
+                    .map(|(_, size)| *size)
+                    .sum::<i64>();
+                let shredded_type = path.stats.ducklake_type.to_string();
+                let stats = path.stats.into_file_stats(false);
+                FileVariantStats {
+                    data_file_id: self.data_file_id,
+                    table_id: self.table_id,
+                    column_id: self.column_id,
+                    variant_path: path.path,
+                    shredded_type,
+                    column_size_bytes: Some(column_size_bytes),
+                    value_count: stats.value_count,
+                    null_count: stats.null_count,
+                    min_value: stats.min_value,
+                    max_value: stats.max_value,
+                    contains_nan: stats.contains_nan,
+                    extra_stats: None,
+                }
+            })
+            .collect()
+    }
+}
+
+/// The DuckLake type of a shredded variant path, named as DuckDB names it.
+fn shredded_variant_ducklake_type(data_type: &DataType) -> Option<DuckLakeType> {
+    let decimal = |precision: u8, scale: i8| {
+        Some(DuckLakeType::Decimal {
+            width: precision,
+            scale: u8::try_from(scale).ok()?,
+        })
+    };
+    Some(match data_type {
+        DataType::Boolean => DuckLakeType::Boolean,
+        DataType::Int8 => DuckLakeType::Int8,
+        DataType::Int16 => DuckLakeType::Int16,
+        DataType::Int32 => DuckLakeType::Int32,
+        DataType::Int64 => DuckLakeType::Int64,
+        DataType::Float32 => DuckLakeType::Float32,
+        DataType::Float64 => DuckLakeType::Float64,
+        DataType::Decimal32(precision, scale)
+        | DataType::Decimal64(precision, scale)
+        | DataType::Decimal128(precision, scale) => decimal(*precision, *scale)?,
+        DataType::Date32 => DuckLakeType::Date,
+        DataType::Time64(TimeUnit::Microsecond) => DuckLakeType::Time,
+        DataType::Timestamp(TimeUnit::Microsecond, None) => DuckLakeType::Timestamp,
+        DataType::Timestamp(TimeUnit::Microsecond, Some(_)) => DuckLakeType::TimestampTz,
+        DataType::Timestamp(TimeUnit::Nanosecond, None) => DuckLakeType::TimestampNs,
+        DataType::Timestamp(TimeUnit::Nanosecond, Some(_)) => DuckLakeType::TimestampTzNs,
+        DataType::Utf8 | DataType::Utf8View | DataType::LargeUtf8 => DuckLakeType::Varchar,
+        DataType::Binary | DataType::BinaryView | DataType::LargeBinary => DuckLakeType::Blob,
+        DataType::FixedSizeBinary(16) => DuckLakeType::Uuid,
+        _ => return None,
+    })
+}
+
+/// Casts shredded values to the array types the stats collector reads.
+fn shredded_variant_stats_array(values: &ArrayRef) -> Result<ArrayRef> {
+    let target = match values.data_type() {
+        DataType::Utf8View => DataType::Utf8,
+        DataType::BinaryView | DataType::LargeBinary => DataType::Binary,
+        DataType::Decimal32(precision, scale) | DataType::Decimal64(precision, scale) => {
+            DataType::Decimal128(*precision, *scale)
+        }
+        _ => return Ok(Arc::clone(values)),
+    };
+    Ok(datafusion::arrow::compute::cast(values, &target)?)
 }
 
 fn schema_with_internal_columns(
@@ -4091,11 +4451,23 @@ fn ctas_data_inlining_row_limit(
         .map(|value| value.unwrap_or(session_default))
 }
 
-fn append_inlining_supported_by_provider(schema: &TableSchema) -> bool {
-    schema
-        .columns
-        .iter()
-        .all(append_inlining_supported_field_by_provider)
+/// Whether rows of the table can be inlined. A top-level variant column can
+/// be inlined when `variant_inlining` is set; see [`variant_inlining`].
+fn append_inlining_supported_by_provider(schema: &TableSchema, variant_inlining: bool) -> bool {
+    schema.columns.iter().all(|field| {
+        if matches!(field.ducklake_type, DuckLakeType::Variant) {
+            variant_inlining
+        } else {
+            append_inlining_supported_field_by_provider(field)
+        }
+    })
+}
+
+/// Whether a catalog can inline variant values: natively in a DuckDB
+/// database, and as Parquet Variant bytes in a DuckLake 1.1 catalog of any
+/// other database.
+fn variant_inlining(inlines_variant_natively: bool, metadata: &CatalogMetadata) -> bool {
+    inlines_variant_natively || records_v1_1_metadata(metadata)
 }
 
 fn append_inlining_supported_field_by_provider(field: &SchemaField) -> bool {
@@ -10243,6 +10615,26 @@ struct AppendColumnStats {
 }
 
 impl AppendColumnStats {
+    fn new(
+        table_id: TableId,
+        data_file_id: DataFileId,
+        field_id: ColumnId,
+        ducklake_type: DuckLakeType,
+    ) -> Self {
+        Self {
+            table_id,
+            data_file_id,
+            field_id,
+            ducklake_type,
+            value_count: 0,
+            null_count: 0,
+            min_value: None,
+            max_value: None,
+            contains_nan: false,
+            geometry_stats: None,
+        }
+    }
+
     fn record_counts(&mut self, row_count: usize, row_validity: &[bool]) -> Result<()> {
         let non_nulls = i64::try_from(row_validity.iter().filter(|valid| **valid).count())
             .map_err(|_| DataFusionError::Execution("append value count overflow".into()))?;
@@ -10353,7 +10745,7 @@ impl AppendColumnStats {
                     if value.is_nan() {
                         self.contains_nan = true;
                     } else {
-                        self.record_value(StatsValue::Float(value as f64));
+                        self.record_value(StatsValue::Float(float32_stat(value)));
                     }
                 }
             }
@@ -11109,6 +11501,41 @@ fn append_stats_type_error(
     ))
 }
 
+/// Formats a float stat as DuckDB does: the shortest digits that read back
+/// as the value, in scientific notation when the exponent is below -4 or
+/// above 15, and with `.0` on a whole number.
+fn format_duckdb_float(value: f64) -> String {
+    if value.is_nan() {
+        return "nan".to_string();
+    }
+    if value.is_infinite() {
+        return if value > 0.0 { "inf" } else { "-inf" }.to_string();
+    }
+    let scientific = format!("{value:e}");
+    let (mantissa, exponent) = scientific
+        .split_once('e')
+        .unwrap_or((scientific.as_str(), "0"));
+    let exponent = exponent.parse::<i32>().unwrap_or(0);
+    if value != 0.0 && !(-4..16).contains(&exponent) {
+        let sign = if exponent < 0 { '-' } else { '+' };
+        return format!("{mantissa}e{sign}{:02}", exponent.unsigned_abs());
+    }
+    let fixed = value.to_string();
+    if fixed.contains('.') {
+        fixed
+    } else {
+        format!("{fixed}.0")
+    }
+}
+
+/// A float32 stat as the double nearest its shortest digits, so that it is
+/// written with those digits, as DuckDB writes it.
+fn float32_stat(value: f32) -> f64 {
+    format!("{value:e}")
+        .parse::<f64>()
+        .unwrap_or(f64::from(value))
+}
+
 fn format_stats_value(value: &StatsValue) -> String {
     match value {
         StatsValue::Bool(value) => {
@@ -11120,7 +11547,7 @@ fn format_stats_value(value: &StatsValue) -> String {
         }
         StatsValue::Int(value) => value.to_string(),
         StatsValue::UInt(value) => value.to_string(),
-        StatsValue::Float(value) => value.to_string(),
+        StatsValue::Float(value) => format_duckdb_float(*value),
         StatsValue::Decimal { unscaled, scale } => format_decimal(*unscaled, *scale),
         StatsValue::Decimal256 {
             negative,
@@ -11165,7 +11592,7 @@ fn format_file_stats_value(value: &StatsValue, ducklake_type: &DuckLakeType) -> 
             format_timestamptz_nanos(*nanos)
         }
         StatsValue::Float(value) if matches!(ducklake_type, DuckLakeType::Float32) => {
-            (*value as f32).to_string()
+            format_duckdb_float(float32_stat(*value as f32))
         }
         _ => format_stats_value(value),
     }
@@ -12336,6 +12763,9 @@ fn remap_field_to_array_with_source(
     physical: &FilePhysicalSchema,
     partition_values: &HashMap<ColumnId, Option<String>>,
 ) -> Result<ArrayRef> {
+    if matches!(schema_field.ducklake_type, DuckLakeType::Variant) {
+        return remap_variant_field(schema_field, source_array, len, batch, remap, physical);
+    }
     match arrow_field.data_type() {
         DataType::Struct(fields) => remap_struct_field(
             schema_field,
@@ -12391,6 +12821,38 @@ fn remap_field_to_array_with_source(
             physical,
             partition_values,
         ),
+    }
+}
+
+/// Reads a variant column in whatever form the file or inlined data holds it
+/// and returns it unshredded.
+fn remap_variant_field(
+    schema_field: &SchemaField,
+    source_array: Option<ArrayRef>,
+    len: usize,
+    batch: &RecordBatch,
+    remap: &ducklake_catalog::FileRemap,
+    physical: &FilePhysicalSchema,
+) -> Result<ArrayRef> {
+    let source = remap_source(remap, schema_field.field_id)?;
+    match &source.source {
+        FieldSource::Read { field_id } | FieldSource::ReadAndCast { field_id, .. } => {
+            let array = match source_array {
+                Some(array) => array,
+                None => read_physical_array(
+                    batch,
+                    physical,
+                    *field_id,
+                    &crate::variant::variant_data_type(),
+                )?,
+            };
+            crate::variant::canonical_variant_array(&array)
+        }
+        FieldSource::Default { value: None } => Ok(crate::variant::null_variant_array(len)),
+        FieldSource::Default { value: Some(_) } => Err(DataFusionError::NotImplemented(format!(
+            "DuckLake variant column {} with a non-NULL initial default is not supported",
+            schema_field.name
+        ))),
     }
 }
 
@@ -12931,9 +13393,13 @@ fn arrow_field_of_with_context(field: &SchemaField, nested: bool) -> Result<Fiel
         field.ducklake_type.canonical_name(),
     );
     let nullable = field.nulls_allowed || (nested && field.initial_default.is_none());
-    Ok(Arc::new(
-        Field::new(field.name.clone(), data_type, nullable).with_metadata(metadata),
-    ))
+    let arrow_field = Field::new(field.name.clone(), data_type, nullable).with_metadata(metadata);
+    if matches!(field.ducklake_type, DuckLakeType::Variant) {
+        return Ok(Arc::new(crate::variant::with_variant_extension(
+            arrow_field,
+        )));
+    }
+    Ok(Arc::new(arrow_field))
 }
 
 fn ducklake_type_to_arrow(field: &SchemaField) -> Result<DataType> {
@@ -12974,7 +13440,8 @@ fn ducklake_type_to_arrow(field: &SchemaField) -> Result<DataType> {
         DuckLakeType::TimeTz => DataType::Utf8,
         DuckLakeType::Interval => DataType::Interval(IntervalUnit::MonthDayNano),
         DuckLakeType::Varchar | DuckLakeType::Json => DataType::Utf8,
-        DuckLakeType::Blob | DuckLakeType::Geometry | DuckLakeType::Variant => DataType::Binary,
+        DuckLakeType::Blob | DuckLakeType::Geometry => DataType::Binary,
+        DuckLakeType::Variant => crate::variant::variant_data_type(),
         DuckLakeType::Uuid => DataType::FixedSizeBinary(16),
         DuckLakeType::Struct => {
             let children = field
@@ -13880,8 +14347,51 @@ fn resolve_variant_path<'a>(
             components.push(VariantPathComponent::Element);
             Some((column, components))
         }
+        // `variant_get(v, '$.a[0]'[, type])`, which `v:a[0]` plans to.
+        Expr::ScalarFunction(function)
+            if matches!(function.name(), "variant_get" | "try_variant_get")
+                && (2..=3).contains(&function.args.len()) =>
+        {
+            let (column, mut components) = resolve_variant_path(schema, &function.args[0])?;
+            components.extend(parse_variant_get_path(literal_string(&function.args[1])?)?);
+            Some((column, components))
+        }
         _ => None,
     }
+}
+
+/// The components of a `variant_get` path: `$`, then `.field`, `['field']`
+/// or `[index]` steps. Any index selects the `element` path.
+fn parse_variant_get_path(path: &str) -> Option<Vec<VariantPathComponent>> {
+    let mut remaining = path.strip_prefix('$')?;
+    let mut components = Vec::new();
+    while !remaining.is_empty() {
+        if let Some(rest) = remaining.strip_prefix('.') {
+            let end = rest.find(['.', '[']).unwrap_or(rest.len());
+            if end == 0 {
+                return None;
+            }
+            components.push(VariantPathComponent::Field(rest[..end].to_string()));
+            remaining = &rest[end..];
+            continue;
+        }
+        let rest = remaining.strip_prefix('[')?;
+        let quote = rest
+            .chars()
+            .next()
+            .filter(|quote| matches!(quote, '\'' | '"'));
+        if let Some(quote) = quote {
+            let (name, rest) = rest[1..].split_once(quote)?;
+            remaining = rest.strip_prefix(']')?;
+            components.push(VariantPathComponent::Field(name.to_string()));
+        } else {
+            let (index, rest) = rest.split_once(']')?;
+            index.parse::<u64>().ok()?;
+            remaining = rest;
+            components.push(VariantPathComponent::Element);
+        }
+    }
+    Some(components)
 }
 
 fn format_variant_path(components: &[VariantPathComponent]) -> String {
