@@ -567,6 +567,7 @@ pub(crate) fn render_initialization_statements(
     statements
 }
 
+#[cfg(any(feature = "sqlite", feature = "duckdb", feature = "postgres"))]
 pub(crate) fn render_initialization_batch(
     qualifier: Option<&str>,
     bootstrap: &CatalogBootstrap,

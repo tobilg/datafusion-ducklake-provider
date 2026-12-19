@@ -7,6 +7,7 @@ use crate::embedded_reads::ReadQuery;
 use crate::embedded_rows::EmbeddedRow;
 
 pub(crate) enum ReadQueryRender {
+    #[cfg(any(feature = "sqlite", feature = "duckdb"))]
     Embedded,
     #[cfg(feature = "postgres")]
     Postgres,
@@ -38,6 +39,7 @@ pub(crate) trait AsyncReadQueryExecutor {
 
     fn render_read_query<T>(&self, query: &ReadQuery<T>) -> String {
         match self.read_query_render() {
+            #[cfg(any(feature = "sqlite", feature = "duckdb"))]
             ReadQueryRender::Embedded => query.render_embedded(),
             #[cfg(feature = "postgres")]
             ReadQueryRender::Postgres => query.render_postgres(

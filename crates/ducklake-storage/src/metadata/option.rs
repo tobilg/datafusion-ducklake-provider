@@ -11,6 +11,7 @@
 #[cfg(feature = "quack")]
 use crate::MetadataOptionScope;
 
+#[cfg(any(feature = "sqlite", feature = "duckdb", feature = "postgres"))]
 pub(crate) enum MetadataPlaceholderStyle {
     /// `?1`, `?2`, ... (SQLite, DuckDB-file).
     #[cfg(any(feature = "sqlite", feature = "duckdb"))]

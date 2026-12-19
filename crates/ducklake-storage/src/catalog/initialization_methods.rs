@@ -74,6 +74,7 @@ impl CatalogInitializationResponse {
 }
 
 impl CatalogInitializationRequest {
+    #[cfg(any(feature = "sqlite", feature = "duckdb"))]
     pub(crate) fn execute_sync_session<S, Exists, Load, Create, Migrate>(
         self,
         session: &mut S,
@@ -225,6 +226,7 @@ pub(crate) fn missing_catalog_error() -> StorageError {
 /// Runs the 1.0 to 1.1 migration on a connection inside a transaction the
 /// caller owns. `query` returns the rows of a read query as text. Does nothing
 /// when a concurrent attach already migrated the catalog.
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn migrate_to_v1_1_sync<Query, Execute>(
     qualifier: Option<&str>,
     mut query: Query,
@@ -310,7 +312,7 @@ macro_rules! impl_catalog_initialization_info_methods {
     };
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 macro_rules! impl_sync_catalog_initialization_request {
     (
         with_session = $with_session:ident,

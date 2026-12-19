@@ -224,4 +224,21 @@ mod tests {
         assert!(rendered.contains("us-east-1"));
         assert!(rendered.contains("<redacted>"));
     }
+
+    /// `object-store-s3` reaches the `object_store` crate DataFusion uses only
+    /// through a feature of `ducklake-storage`; without it, S3 URLs are
+    /// rejected when the store is built.
+    #[cfg(feature = "object-store-s3")]
+    #[test]
+    fn registers_an_s3_store() {
+        use super::{ObjectStoreUrl, SessionContext, register_ducklake_object_store};
+
+        let ctx = SessionContext::new();
+        let config = DuckLakeObjectStoreConfig::new("s3://bucket")
+            .with_config("aws_region", "us-east-1")
+            .with_config("aws_endpoint", "http://localhost:9000");
+        register_ducklake_object_store(&ctx, &config).unwrap();
+        let url = ObjectStoreUrl::parse("s3://bucket").unwrap();
+        assert!(ctx.runtime_env().object_store(url).is_ok());
+    }
 }

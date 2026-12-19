@@ -1029,9 +1029,17 @@ mod catalog_queries;
 #[path = "catalog/metadata.rs"]
 mod catalog_metadata;
 
+// Only turns on the `aws` feature of the `object_store` crate that DataFusion
+// reads data files through; this crate makes no calls of its own to it.
+#[cfg(feature = "object-store-s3")]
+use object_store as _;
+
 #[path = "catalog/path.rs"]
 mod catalog_path;
-#[cfg(any(feature = "sqlite", feature = "quack"))]
+#[cfg(any(
+    feature = "sqlite",
+    all(test, any(feature = "duckdb", feature = "postgres", feature = "quack"))
+))]
 pub(crate) use catalog_path::join_cleanup_path_components;
 #[cfg(feature = "sqlite")]
 pub(crate) use catalog_path::resolve_catalog_file_path;

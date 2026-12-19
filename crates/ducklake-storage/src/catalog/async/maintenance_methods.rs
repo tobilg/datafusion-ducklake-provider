@@ -12,10 +12,12 @@ use crate::{
     plan_remove_files_scheduled_for_deletion, plan_snapshot_expiration_prune,
 };
 
+#[cfg(feature = "quack")]
 pub(crate) struct BorrowedCleanupSqlExecutor<'a, E: ?Sized> {
     executor: &'a E,
 }
 
+#[cfg(feature = "quack")]
 pub(crate) fn borrowed_cleanup_sql_executor<E: ?Sized>(
     executor: &E,
 ) -> BorrowedCleanupSqlExecutor<'_, E> {
@@ -85,6 +87,7 @@ pub(crate) trait AsyncCleanupSqlExecutor:
     async fn insert_scheduled_cleanup_file(&self, file: CleanupMetadataFile) -> Result<()>;
 }
 
+#[cfg(feature = "quack")]
 #[async_trait]
 impl<E> crate::metadata_prune_engine::AsyncMetadataPruneExecutor
     for BorrowedCleanupSqlExecutor<'_, E>
@@ -137,6 +140,7 @@ where
     }
 }
 
+#[cfg(feature = "quack")]
 #[async_trait]
 impl<E> AsyncCleanupSqlExecutor for BorrowedCleanupSqlExecutor<'_, E>
 where

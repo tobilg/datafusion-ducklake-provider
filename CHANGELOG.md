@@ -69,6 +69,10 @@ The Rust crates follow semantic versioning. The project is licensed under MIT.
   `inlined_nested_values_hold_nul`.
 - `scripts/prepare-release.py` also takes release notes under an undated
   `## X.Y.Z` heading.
+- `ducklake-storage` now depends on `sqlparser` only with a backend feature
+  and on `object_store` only with `object-store-s3`. Builds with a single
+  backend feature, such as `postgres` or `quack` alone, no longer warn about
+  unused code, and its tests compile with any single backend feature.
 - Added `COMMENT ON COLUMN` for view columns on SQLite-backed `1.1` catalogs.
 - Deletion vector (Puffin) files that hold the deletes of several snapshots
   are now read, and flushing inlined deletes of several snapshots writes one

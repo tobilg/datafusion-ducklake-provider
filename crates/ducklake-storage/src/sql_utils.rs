@@ -6,6 +6,7 @@ pub(crate) fn join_i64s(values: &[i64]) -> String {
         .join(", ")
 }
 
+#[cfg(any(feature = "sqlite", feature = "duckdb", feature = "postgres"))]
 pub(crate) fn current_time_micros() -> crate::Result<i64> {
     let micros = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
