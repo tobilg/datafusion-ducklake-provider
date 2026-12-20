@@ -219,6 +219,17 @@ impl_async_commit_ops!(
             )
             .await
             .map_err(pg_err)?;
+            if postgres_table_exists(tx, this.metadata_schema, "ducklake_schema_versions").await? {
+                postgres_catalog_query_executor(tx, this.metadata_schema)
+                    .execute_catalog_command(
+                        &crate::catalog_queries::record_table_schema_versions(
+                            snapshot_id,
+                            schema_version,
+                            true,
+                        ),
+                    )
+                    .await?;
+            }
             Ok(())
         },
         insert_snapshot_change = |this, tx, snapshot_id, changes_made, commit_message| async {
@@ -455,12 +466,20 @@ impl_async_inlined_read_executor!(
         },
         load_data = |this, table, schema, snapshot| async {
             let client = this.client().await?;
-            read_inlined_data(&client, &this.table(&table.table_name), schema, snapshot).await
+            read_inlined_data(
+                &client,
+                &this.table("ducklake_metadata"),
+                &this.table(&table.table_name),
+                schema,
+                snapshot,
+            )
+            .await
         },
         load_data_with_metadata = |this, table, schema, snapshot| async {
             let client = this.client().await?;
             read_inlined_data_with_metadata(
                 &client,
+                &this.table("ducklake_metadata"),
                 &this.table(&table.table_name),
                 schema,
                 snapshot,
@@ -511,6 +530,28 @@ impl crate::catalog_initialization_methods::CatalogInitializationExecutor for Po
                                 Ok(())
                             }
                         },
+                        || async {
+                            crate::catalog_initialization_methods::migrate_to_v1_1_async(
+                                Some(&metadata_schema),
+                                |sql: String| async move {
+                                    let rows = tx.query(sql.as_str(), &[]).await.map_err(pg_err)?;
+                                    rows.iter()
+                                        .map(|row| {
+                                            (0..row.len())
+                                                .map(|idx| {
+                                                    row.try_get::<_, Option<String>>(idx)
+                                                        .map_err(pg_err)
+                                                })
+                                                .collect::<Result<Vec<_>>>()
+                                        })
+                                        .collect::<Result<Vec<_>>>()
+                                },
+                                |sql: String| async move {
+                                    tx.batch_execute(sql.as_str()).await.map_err(pg_err)
+                                },
+                            )
+                            .await
+                        },
                     )
                     .await
             })
@@ -521,6 +562,10 @@ impl crate::catalog_initialization_methods::CatalogInitializationExecutor for Po
 
 #[async_trait]
 impl CatalogBackend for PostgresCatalog {
+    fn inlined_nested_values_hold_nul(&self) -> bool {
+        false
+    }
+
     impl_catalog_type_method!("postgres");
 
     impl_async_catalog_metadata_methods!();
@@ -851,6 +896,7 @@ fn postgres_inlined_text_value(
         | ducklake_catalog::DuckLakeType::TimestampMs
         | ducklake_catalog::DuckLakeType::TimestampUs
         | ducklake_catalog::DuckLakeType::TimestampNs
+        | ducklake_catalog::DuckLakeType::TimestampTzNs
         | ducklake_catalog::DuckLakeType::TimestampTz
         | ducklake_catalog::DuckLakeType::TimeTz
         | ducklake_catalog::DuckLakeType::Interval
@@ -869,7 +915,9 @@ fn postgres_inlined_bytes_value(
     value: Vec<u8>,
 ) -> Result<Box<dyn ToSql + Sync + Send>> {
     match field.ducklake_type {
-        ducklake_catalog::DuckLakeType::Blob => Ok(Box::new(value)),
+        ducklake_catalog::DuckLakeType::Blob | ducklake_catalog::DuckLakeType::Variant => {
+            Ok(Box::new(value))
+        }
         ref other => Err(StorageError::Unsupported(format!(
             "PostgreSQL inlined append cannot encode DuckLake type {other} as bytes"
         ))),
@@ -898,13 +946,16 @@ fn postgres_inlined_null_value(field: &SchemaField) -> Result<Box<dyn ToSql + Sy
         | ducklake_catalog::DuckLakeType::TimestampMs
         | ducklake_catalog::DuckLakeType::TimestampUs
         | ducklake_catalog::DuckLakeType::TimestampNs
+        | ducklake_catalog::DuckLakeType::TimestampTzNs
         | ducklake_catalog::DuckLakeType::TimestampTz
         | ducklake_catalog::DuckLakeType::TimeTz
         | ducklake_catalog::DuckLakeType::Interval
         | ducklake_catalog::DuckLakeType::Uuid => Ok(Box::new(Option::<String>::None)),
         ducklake_catalog::DuckLakeType::Float32 => Ok(Box::new(Option::<f32>::None)),
         ducklake_catalog::DuckLakeType::Float64 => Ok(Box::new(Option::<f64>::None)),
-        ducklake_catalog::DuckLakeType::Blob => Ok(Box::new(Option::<Vec<u8>>::None)),
+        ducklake_catalog::DuckLakeType::Blob | ducklake_catalog::DuckLakeType::Variant => {
+            Ok(Box::new(Option::<Vec<u8>>::None))
+        }
         ducklake_catalog::DuckLakeType::Varchar | ducklake_catalog::DuckLakeType::Json => {
             Ok(Box::new(Option::<Vec<u8>>::None))
         }
@@ -948,8 +999,26 @@ async fn postgres_global_metadata_value_tx(
     postgres_global_metadata_value(tx, schema, key).await
 }
 
+async fn inlined_system_columns(
+    client: &Client,
+    metadata_table: &str,
+) -> Result<crate::inlined_values::InlinedSystemColumns> {
+    let version = client
+        .query_opt(
+            crate::inlined_values::catalog_version_sql(metadata_table).as_str(),
+            &[],
+        )
+        .await
+        .map_err(pg_err)?
+        .map(|row| row.try_get::<_, Option<String>>(0).map_err(pg_err))
+        .transpose()?
+        .flatten();
+    crate::inlined_values::InlinedSystemColumns::for_catalog_version(version.as_deref())
+}
+
 async fn read_inlined_data(
     client: &Client,
+    metadata_table: &str,
     table_name: &str,
     schema: &TableSchema,
     snapshot: SnapshotId,
@@ -959,7 +1028,8 @@ async fn read_inlined_data(
         crate::inlined_values::InlinedSqlDialect::Postgres,
         quote_ident,
     )?;
-    let sql = crate::inlined_values::read_inlined_data_sql(table_name, &projection, "$1");
+    let columns = inlined_system_columns(client, metadata_table).await?;
+    let sql = crate::inlined_values::read_inlined_data_sql(columns, table_name, &projection, "$1");
     let decoder = TextInlinedValueDecoder::new("PostgreSQL", false, false);
 
     crate::inlined_values::read_inlined_record_batches_async(
@@ -987,6 +1057,7 @@ async fn read_inlined_data(
 
 async fn read_inlined_data_with_metadata(
     client: &Client,
+    metadata_table: &str,
     table_name: &str,
     schema: &TableSchema,
     snapshot: SnapshotId,
@@ -996,8 +1067,13 @@ async fn read_inlined_data_with_metadata(
         crate::inlined_values::InlinedSqlDialect::Postgres,
         quote_ident,
     )?;
-    let sql =
-        crate::inlined_values::read_inlined_data_with_metadata_sql(table_name, &projection, "$1");
+    let columns = inlined_system_columns(client, metadata_table).await?;
+    let sql = crate::inlined_values::read_inlined_data_with_metadata_sql(
+        columns,
+        table_name,
+        &projection,
+        "$1",
+    );
     let decoder = TextInlinedValueDecoder::new("PostgreSQL", false, false);
 
     crate::inlined_values::read_inlined_data_batches_async(
@@ -1263,6 +1339,12 @@ fn postgres_catalog_params(
             }
             crate::catalog_queries::CatalogParam::OptString(value) => {
                 Box::new(value.clone()) as Box<dyn ToSql + Sync + Send>
+            }
+            // PostgreSQL text cannot hold a NUL byte: like DuckDB, store
+            // such a bound as unknown.
+            crate::catalog_queries::CatalogParam::StatsBound(value) => {
+                Box::new(value.clone().filter(|bound| !bound.contains('\0')))
+                    as Box<dyn ToSql + Sync + Send>
             }
             crate::catalog_queries::CatalogParam::OptBool(value) => {
                 Box::new(*value) as Box<dyn ToSql + Sync + Send>

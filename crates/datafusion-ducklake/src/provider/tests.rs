@@ -40,7 +40,7 @@ fn data_inlining_row_limit_defaults_to_duckdb_reference_value() {
 fn append_inlining_supports_current_scalar_write_schema() {
     let schema = test_table_schema(vec![test_schema_field(1, "id", DuckLakeType::Int64)]);
 
-    assert!(append_inlining_supported_by_provider(&schema));
+    assert!(append_inlining_supported_by_provider(&schema, false));
 }
 
 #[test]
@@ -50,14 +50,55 @@ fn append_inlining_supports_nested_write_schema() {
         .children
         .push(test_schema_field(2, "item", DuckLakeType::Int32));
     let nested_schema = test_table_schema(vec![nested]);
-    assert!(append_inlining_supported_by_provider(&nested_schema));
+    assert!(append_inlining_supported_by_provider(&nested_schema, false));
 }
 
 #[test]
 fn append_inlining_falls_back_for_unsupported_write_schema() {
     let geometry_schema =
         test_table_schema(vec![test_schema_field(1, "geom", DuckLakeType::Geometry)]);
-    assert!(!append_inlining_supported_by_provider(&geometry_schema));
+    assert!(!append_inlining_supported_by_provider(
+        &geometry_schema,
+        true
+    ));
+}
+
+#[test]
+fn append_inlining_of_variant_columns_follows_the_catalog() {
+    let schema = test_table_schema(vec![test_schema_field(1, "v", DuckLakeType::Variant)]);
+    assert!(append_inlining_supported_by_provider(&schema, true));
+    assert!(!append_inlining_supported_by_provider(&schema, false));
+
+    // So is a variant inside a nested column.
+    let mut nested = test_schema_field(1, "items", DuckLakeType::List);
+    nested
+        .children
+        .push(test_schema_field(2, "item", DuckLakeType::Variant));
+    let nested_schema = test_table_schema(vec![nested]);
+    assert!(append_inlining_supported_by_provider(&nested_schema, true));
+    assert!(!append_inlining_supported_by_provider(
+        &nested_schema,
+        false
+    ));
+}
+
+#[test]
+fn variant_get_paths_name_the_shredded_stats() {
+    let paths = [
+        ("$", Some("root")),
+        ("$.a", Some("\"a\"")),
+        ("$.a.b", Some("\"a\".\"b\"")),
+        ("$['a.b'][3]", Some("\"a.b\".element")),
+        ("$[0].x", Some("element.\"x\"")),
+        ("a", None),
+        ("$.", None),
+        ("$[*]", None),
+    ];
+    for (path, expected) in paths {
+        let formatted =
+            parse_variant_get_path(path).map(|components| format_variant_path(&components));
+        assert_eq!(formatted.as_deref(), expected, "{path}");
+    }
 }
 
 #[test]
@@ -234,6 +275,8 @@ fn ducklake_file_statistics_uses_catalog_column_bounds() {
             max_value: Some("9".into()),
             contains_nan: Some(false),
             extra_stats: None,
+            min_is_exact: None,
+            max_is_exact: None,
         },
         FileColumnStats {
             data_file_id: DataFileId(10),
@@ -246,6 +289,8 @@ fn ducklake_file_statistics_uses_catalog_column_bounds() {
             max_value: Some("gamma".into()),
             contains_nan: None,
             extra_stats: None,
+            min_is_exact: None,
+            max_is_exact: None,
         },
         FileColumnStats {
             data_file_id: DataFileId(10),
@@ -258,6 +303,8 @@ fn ducklake_file_statistics_uses_catalog_column_bounds() {
             max_value: Some("340282366920938463463374607431768211455".into()),
             contains_nan: None,
             extra_stats: None,
+            min_is_exact: None,
+            max_is_exact: None,
         },
     ];
     let stats_by_col = stats
@@ -449,7 +496,7 @@ fn append_stats_omits_interval_min_max_but_keeps_counts() {
     stats.record_counts(array.len(), &row_validity).unwrap();
     stats.record_min_max(&array, Some(&row_validity)).unwrap();
 
-    let stats = stats.into_file_stats();
+    let stats = stats.into_file_stats(false);
     assert_eq!(stats.value_count, Some(2));
     assert_eq!(stats.null_count, Some(1));
     assert_eq!(stats.min_value, None);
@@ -483,7 +530,7 @@ fn append_stats_encodes_timestamptz_bounds_with_utc_offset() {
     stats.record_counts(array.len(), &row_validity).unwrap();
     stats.record_min_max(&array, Some(&row_validity)).unwrap();
 
-    let stats = stats.into_file_stats();
+    let stats = stats.into_file_stats(false);
     assert_eq!(stats.min_value.as_deref(), Some("1970-01-01 00:00:00+00"));
     assert_eq!(
         stats.max_value.as_deref(),
@@ -504,7 +551,7 @@ fn append_stats_encodes_float32_bounds_with_32_bit_precision() {
     stats.record_counts(array.len(), &row_validity).unwrap();
     stats.record_min_max(&array, Some(&row_validity)).unwrap();
 
-    let stats = stats.into_file_stats();
+    let stats = stats.into_file_stats(false);
     assert_eq!(stats.min_value.as_deref(), Some("1.1"));
     assert_eq!(stats.max_value.as_deref(), Some("1.5"));
     // Float columns record a (non-NaN) contains_nan flag.
@@ -522,7 +569,7 @@ fn append_stats_encodes_bc_date_bounds_with_bc_suffix() {
     stats.record_counts(array.len(), &row_validity).unwrap();
     stats.record_min_max(&array, Some(&row_validity)).unwrap();
 
-    let stats = stats.into_file_stats();
+    let stats = stats.into_file_stats(false);
     assert_eq!(stats.min_value.as_deref(), Some("0044-03-15 (BC)"));
     assert_eq!(stats.max_value.as_deref(), Some("2024-01-15"));
 }
@@ -538,7 +585,7 @@ fn append_stats_records_geometry_extra_stats_from_wkb() {
     stats.record_counts(array.len(), &row_validity).unwrap();
     stats.record_min_max(&array, Some(&row_validity)).unwrap();
 
-    let stats = stats.into_file_stats();
+    let stats = stats.into_file_stats(false);
     assert_eq!(stats.value_count, Some(2));
     assert_eq!(stats.null_count, Some(1));
     assert_eq!(stats.min_value, None);
@@ -564,7 +611,7 @@ fn append_stats_records_geometry_extra_stats_from_large_binary_zm_wkb() {
     stats.record_counts(array.len(), &row_validity).unwrap();
     stats.record_min_max(&array, Some(&row_validity)).unwrap();
 
-    let stats = stats.into_file_stats();
+    let stats = stats.into_file_stats(false);
     assert_eq!(stats.min_value, None);
     assert_eq!(stats.max_value, None);
     let extra =
@@ -592,7 +639,7 @@ fn append_stats_omits_geometry_extra_stats_when_wkb_is_invalid() {
     stats.record_counts(array.len(), &row_validity).unwrap();
     stats.record_min_max(&array, Some(&row_validity)).unwrap();
 
-    let stats = stats.into_file_stats();
+    let stats = stats.into_file_stats(false);
     assert_eq!(stats.value_count, Some(2));
     assert_eq!(stats.null_count, Some(0));
     assert_eq!(stats.min_value, None);
@@ -692,4 +739,109 @@ fn utc_timestamp_micros(
         Utc,
     );
     micros_from_timestamp(timestamp, "test", "test").unwrap()
+}
+
+#[test]
+fn narrowing_file_read_casts_round_half_away_from_zero_like_duckdb() {
+    // Expected values match DuckDB 2.0.1 casts of the same inputs.
+    let nanos: ArrayRef = Arc::new(TimestampNanosecondArray::from(vec![
+        Some(1_580_732_614_123_456_789),
+        Some(1_580_732_614_123_456_499),
+        Some(-500),
+        Some(-499),
+        None,
+    ]));
+    let micros =
+        cast_file_read_array(&nanos, &DataType::Timestamp(TimeUnit::Microsecond, None)).unwrap();
+    let micros = micros
+        .as_any()
+        .downcast_ref::<TimestampMicrosecondArray>()
+        .unwrap();
+    assert_eq!(
+        micros.iter().collect::<Vec<_>>(),
+        vec![
+            Some(1_580_732_614_123_457),
+            Some(1_580_732_614_123_456),
+            Some(-1),
+            Some(0),
+            None,
+        ]
+    );
+
+    let utc = Some(Arc::<str>::from("UTC"));
+    let micros_tz: ArrayRef = Arc::new(
+        TimestampMicrosecondArray::from(vec![-500_000, 1_500_000, 1_499_999])
+            .with_timezone_opt(utc.clone()),
+    );
+    let seconds = cast_file_read_array(
+        &micros_tz,
+        &DataType::Timestamp(TimeUnit::Second, utc.clone()),
+    )
+    .unwrap();
+    assert_eq!(
+        seconds.data_type(),
+        &DataType::Timestamp(TimeUnit::Second, utc)
+    );
+    let seconds = seconds
+        .as_any()
+        .downcast_ref::<TimestampSecondArray>()
+        .unwrap();
+    assert_eq!(seconds.values().to_vec(), vec![-1, 2, 1]);
+
+    let time_nanos: ArrayRef = Arc::new(Time64NanosecondArray::from(vec![43_200_123_456_500]));
+    let time_micros =
+        cast_file_read_array(&time_nanos, &DataType::Time64(TimeUnit::Microsecond)).unwrap();
+    let time_micros = time_micros
+        .as_any()
+        .downcast_ref::<Time64MicrosecondArray>()
+        .unwrap();
+    assert_eq!(time_micros.value(0), 43_200_123_457);
+
+    let widened =
+        cast_file_read_array(&micros_tz, &DataType::Timestamp(TimeUnit::Nanosecond, None)).unwrap();
+    let widened = widened
+        .as_any()
+        .downcast_ref::<TimestampNanosecondArray>()
+        .unwrap();
+    assert_eq!(widened.value(0), -500_000_000);
+}
+
+#[test]
+fn finds_nul_strings_inside_nested_columns_only() {
+    use datafusion::arrow::array::{Int32Array, StructArray};
+    use datafusion::arrow::datatypes::Fields;
+    let top_level = Arc::new(StringArray::from(vec!["a\0b"])) as ArrayRef;
+    let fields = Fields::from(vec![Field::new("s", DataType::Utf8, true)]);
+    let nested = |text: &str| {
+        Arc::new(StructArray::new(
+            fields.clone(),
+            vec![Arc::new(StringArray::from(vec![text])) as ArrayRef],
+            None,
+        )) as ArrayRef
+    };
+    let batch = |columns: Vec<ArrayRef>| {
+        let schema = Schema::new(
+            columns
+                .iter()
+                .enumerate()
+                .map(|(idx, column)| {
+                    Field::new(format!("c{idx}"), column.data_type().clone(), true)
+                })
+                .collect::<Vec<_>>(),
+        );
+        RecordBatch::try_new(Arc::new(schema), columns).unwrap()
+    };
+    let ids = Arc::new(Int32Array::from(vec![1])) as ArrayRef;
+    assert!(!batch_has_nested_nul_string(&batch(vec![
+        ids.clone(),
+        top_level
+    ])));
+    assert!(!batch_has_nested_nul_string(&batch(vec![
+        ids.clone(),
+        nested("ab")
+    ])));
+    assert!(batch_has_nested_nul_string(&batch(vec![
+        ids,
+        nested("a\0b")
+    ])));
 }

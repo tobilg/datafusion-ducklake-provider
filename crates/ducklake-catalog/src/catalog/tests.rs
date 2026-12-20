@@ -62,6 +62,8 @@ fn resolves_relative_paths_through_metadata_schema_and_table_paths() {
         schema_name: "main".into(),
         path: Some("schema-dir".into()),
         path_is_relative: true,
+        parent_schema_id: None,
+        schema_path: vec!["main".to_string()],
     };
     let table = TableEntry {
         table_id: TableId(1),
@@ -100,6 +102,8 @@ fn absolute_schema_or_file_paths_override_relative_bases() {
         schema_name: "main".into(),
         path: Some("/absolute-schema".into()),
         path_is_relative: false,
+        parent_schema_id: None,
+        schema_path: vec!["main".to_string()],
     };
     let table = TableEntry {
         table_id: TableId(1),
@@ -134,6 +138,8 @@ fn merges_table_column_stats_for_append() {
         min_value: Some("10".into()),
         max_value: Some("20".into()),
         extra_stats: Some("stale".into()),
+        min_is_exact: None,
+        max_is_exact: None,
     };
     let lower = file_column_stats(ColumnId(2), Some(3), Some(0), Some("5"), Some("12"));
     let upper = file_column_stats(ColumnId(2), Some(3), Some(1), Some("18"), Some("30"));
@@ -185,6 +191,8 @@ fn table_column_stats_existing_unknown_stays_unknown_after_false_append() {
         min_value: Some("10".into()),
         max_value: Some("20".into()),
         extra_stats: None,
+        min_is_exact: None,
+        max_is_exact: None,
     };
     let appended = file_column_stats(ColumnId(2), Some(3), Some(0), Some("5"), Some("12"));
 
@@ -214,6 +222,8 @@ fn table_column_stats_all_null_append_preserves_bounds() {
         min_value: Some("10".into()),
         max_value: Some("20".into()),
         extra_stats: None,
+        min_is_exact: None,
+        max_is_exact: None,
     };
     let all_null = file_column_stats(ColumnId(2), Some(0), Some(2), None, None);
 
@@ -261,6 +271,97 @@ fn table_column_stats_all_null_first_append_can_recover_bounds() {
     assert_eq!(merged.max_value.as_deref(), Some("12"));
 }
 
+fn varchar_table_stats(
+    contains_null: Option<bool>,
+    min_value: Option<&str>,
+    max_value: Option<&str>,
+) -> TableColumnStats {
+    TableColumnStats {
+        table_id: TableId(1),
+        column_id: ColumnId(2),
+        contains_null,
+        contains_nan: None,
+        min_value: min_value.map(str::to_string),
+        max_value: max_value.map(str::to_string),
+        extra_stats: None,
+        min_is_exact: None,
+        max_is_exact: None,
+    }
+}
+
+fn merge_varchar(
+    existing: &TableColumnStats,
+    appended: &FileColumnStats,
+    holds_values: bool,
+) -> TableColumnStats {
+    merge_table_column_stats_with_live_values(
+        Some(existing),
+        TableId(1),
+        ColumnId(2),
+        &crate::DuckLakeType::Varchar,
+        &[appended],
+        &[],
+        1,
+        holds_values,
+    )
+}
+
+#[test]
+fn table_column_stats_missing_bound_beside_a_known_one_stays_unknown() {
+    // DuckDB dropped the max for a NUL byte; the min is still recorded.
+    let existing = varchar_table_stats(Some(true), Some("a"), None);
+    let appended = file_column_stats(ColumnId(2), Some(2), Some(0), Some("0"), Some("zz"));
+
+    let merged = merge_varchar(&existing, &appended, false);
+
+    assert_eq!(merged.min_value.as_deref(), Some("0"));
+    assert_eq!(merged.max_value, None);
+}
+
+#[test]
+fn table_column_stats_ambiguous_bounds_follow_the_live_values() {
+    let appended = file_column_stats(ColumnId(2), Some(1), Some(0), Some("c"), Some("c"));
+    for contains_null in [Some(true), None] {
+        let existing = varchar_table_stats(contains_null, None, None);
+        assert!(table_column_bounds_ambiguous(&existing));
+
+        // All values so far were NULL: the appended bounds are the table's.
+        let merged = merge_varchar(&existing, &appended, false);
+        assert_eq!(merged.min_value.as_deref(), Some("c"));
+        assert_eq!(merged.max_value.as_deref(), Some("c"));
+
+        // Values whose bounds were dropped: the bounds stay unknown.
+        let merged = merge_varchar(&existing, &appended, true);
+        assert_eq!(merged.min_value, None);
+        assert_eq!(merged.max_value, None);
+    }
+
+    // Rows without NULLs and without bounds: unknown, whatever the data.
+    let existing = varchar_table_stats(Some(false), None, None);
+    assert!(!table_column_bounds_ambiguous(&existing));
+    let merged = merge_varchar(&existing, &appended, false);
+    assert_eq!(merged.min_value, None);
+}
+
+#[test]
+fn table_column_stats_keep_a_bound_with_a_nul_byte_for_the_writer() {
+    let appended = file_column_stats(ColumnId(2), Some(2), Some(0), Some("a\0b"), Some("c"));
+
+    let merged = merge_table_column_stats_for_append(
+        None,
+        TableId(1),
+        ColumnId(2),
+        &crate::DuckLakeType::Varchar,
+        &[&appended],
+        &[],
+        1,
+    );
+
+    // The catalog writer withholds it; the merge keeps the true bound.
+    assert_eq!(merged.min_value.as_deref(), Some("a\0b"));
+    assert_eq!(merged.max_value.as_deref(), Some("c"));
+}
+
 #[test]
 fn table_column_stats_unknown_append_clears_bounds() {
     let existing = TableColumnStats {
@@ -271,6 +372,8 @@ fn table_column_stats_unknown_append_clears_bounds() {
         min_value: Some("10".into()),
         max_value: Some("20".into()),
         extra_stats: None,
+        min_is_exact: None,
+        max_is_exact: None,
     };
     let unknown = file_column_stats(ColumnId(2), Some(2), Some(0), None, None);
 
@@ -347,6 +450,8 @@ fn geometry_table_extra_stats_preserve_existing_with_all_null_append() {
             (None, None, None, None),
             &["point"],
         )),
+        min_is_exact: None,
+        max_is_exact: None,
     };
     let all_null = file_column_stats(ColumnId(2), Some(0), Some(3), None, None);
 
@@ -381,6 +486,8 @@ fn geometry_table_extra_stats_clear_on_non_null_missing_extra_stats() {
             (None, None, None, None),
             &["point"],
         )),
+        min_is_exact: None,
+        max_is_exact: None,
     };
     let missing = file_column_stats(ColumnId(2), Some(1), Some(0), None, None);
 
@@ -421,7 +528,7 @@ fn variant_table_extra_stats_created_from_consistent_appended_files() {
     assert_eq!(entry["min"], "10");
     assert_eq!(entry["max"], "30");
     assert_eq!(entry["null_count"], 1);
-    assert_eq!(entry["num_values"], 3);
+    assert_eq!(entry["num_values"], 4);
     assert_eq!(entry["column_size_bytes"], 12);
     assert_eq!(entry["any_valid"], true);
 }
@@ -460,6 +567,8 @@ fn variant_table_extra_stats_intersect_existing_with_appended_files() {
         min_value: None,
         max_value: None,
         extra_stats: Some(existing_extra.into()),
+        min_is_exact: None,
+        max_is_exact: None,
     };
     let appended = file_variant_stats(DataFileId(12), "\"a\"", "int32", 1, 0, "5", "40");
 
@@ -493,6 +602,8 @@ fn variant_table_extra_stats_do_not_reappear_after_null_existing_stats() {
         min_value: None,
         max_value: None,
         extra_stats: None,
+        min_is_exact: None,
+        max_is_exact: None,
     };
     let appended = file_variant_stats(DataFileId(12), "\"a\"", "int32", 1, 0, "5", "40");
 
@@ -567,6 +678,8 @@ fn file_column_stats(
         max_value: max_value.map(str::to_string),
         contains_nan: Some(false),
         extra_stats: None,
+        min_is_exact: None,
+        max_is_exact: None,
     }
 }
 
@@ -589,6 +702,8 @@ fn file_geometry_stats(
         max_value: None,
         contains_nan: Some(false),
         extra_stats: Some(geometry_extra_stats(xy, zm, types)),
+        min_is_exact: None,
+        max_is_exact: None,
     }
 }
 
@@ -664,6 +779,8 @@ fn rejects_multiple_visible_delete_files_for_one_data_file() {
         schema_name: "main".into(),
         path: None,
         path_is_relative: true,
+        parent_schema_id: None,
+        schema_path: vec!["main".to_string()],
     };
     let table = TableEntry {
         table_id: TableId(1),

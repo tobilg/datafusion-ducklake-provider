@@ -295,6 +295,35 @@ fn duckdb_initialize_ducklake(
     Ok(())
 }
 
+fn duckdb_migrate_to_v1_1(conn: &mut Connection, metadata_schema: Option<&str>) -> Result<()> {
+    let tx = conn.transaction().map_err(sql_err)?;
+    crate::catalog_initialization_methods::migrate_to_v1_1_sync(
+        metadata_schema,
+        |sql| duckdb_migration_rows(&tx, sql),
+        |sql| tx.execute_batch(sql).map_err(sql_err),
+    )?;
+    tx.commit().map_err(sql_err)
+}
+
+/// Runs a migration read query and returns every value as text.
+fn duckdb_migration_rows(
+    conn: &Connection,
+    sql: &str,
+) -> Result<crate::catalog_migration::MigrationRows> {
+    let mut stmt = conn.prepare(sql).map_err(sql_err)?;
+    let mut rows = stmt.query([]).map_err(sql_err)?;
+    let mut result = Vec::new();
+    while let Some(row) = rows.next().map_err(sql_err)? {
+        let width = row.as_ref().column_count();
+        result.push(
+            (0..width)
+                .map(|idx| row.get::<_, Option<String>>(idx).map_err(sql_err))
+                .collect::<Result<Vec<_>>>()?,
+        );
+    }
+    Ok(result)
+}
+
 struct DuckDbCommitOps;
 
 impl_embedded_sync_commit_ops!(
@@ -359,6 +388,7 @@ impl crate::catalog_initialization_methods::CatalogInitializationExecutor for Du
         create = |conn, bootstrap| {
             duckdb_initialize_ducklake(conn, metadata_schema.as_deref(), &bootstrap)
         },
+        migrate = |conn| duckdb_migrate_to_v1_1(conn, metadata_schema.as_deref()),
     );
 }
 
@@ -381,6 +411,10 @@ impl CatalogBackend for DuckDbCatalog {
     );
 
     impl_catalog_backend_commit_methods!();
+
+    fn inlines_variant_natively(&self) -> bool {
+        true
+    }
 
     impl_embedded_catalog_maintenance_methods!(with_write_conn, |conn| conn
         .transaction()
@@ -408,6 +442,21 @@ impl_embedded_insert_inlined_batches_helper!(
 );
 
 fn duckdb_inlined_insert_placeholder(field: &SchemaField) -> Result<String> {
+    if matches!(field.ducklake_type, ducklake_catalog::DuckLakeType::Variant) {
+        return Ok("variant_bytes_to_variant(CAST(? AS BLOB))".into());
+    }
+    if matches!(
+        field.ducklake_type,
+        ducklake_catalog::DuckLakeType::Struct
+            | ducklake_catalog::DuckLakeType::List
+            | ducklake_catalog::DuckLakeType::Map
+    ) {
+        return crate::inlined_values::duckdb_nested_inlined_value_expr(
+            "?",
+            field,
+            InlinedSqlDialect::DuckDbFile,
+        );
+    }
     if duckdb_inlined_value_needs_cast(field) {
         Ok(format!(
             "CAST(? AS {})",

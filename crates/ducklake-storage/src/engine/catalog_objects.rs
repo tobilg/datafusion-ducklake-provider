@@ -14,7 +14,11 @@ use crate::{
 
 #[derive(Debug, Clone)]
 pub struct CreateSchemaCommit {
+    /// The new schema's own name.
     pub schema_name: String,
+    /// The dotted name of the schema to nest the new one in, if any. Nested
+    /// schemas need a DuckLake 1.1 catalog.
+    pub parent_schema: Option<String>,
     pub commit_message: String,
 }
 

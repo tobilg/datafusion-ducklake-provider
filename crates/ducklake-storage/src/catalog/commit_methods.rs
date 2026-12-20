@@ -31,7 +31,7 @@ macro_rules! impl_connection_options_builder_method {
     };
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 macro_rules! impl_path_accessor_method {
     () => {
         pub fn path(&self) -> &std::path::Path {
@@ -40,7 +40,7 @@ macro_rules! impl_path_accessor_method {
     };
 }
 
-#[cfg(any(feature = "duckdb", feature = "postgres", test))]
+#[cfg(any(feature = "duckdb", feature = "postgres"))]
 macro_rules! impl_metadata_schema_accessor_method {
     ($return_ty:ty, |$this:ident| $body:expr) => {
         pub fn metadata_schema(&self) -> $return_ty {
@@ -58,7 +58,7 @@ macro_rules! impl_catalog_type_method {
     };
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 macro_rules! impl_embedded_set_metadata_option_method {
     ($with_conn:ident, |$tx_conn:ident| $begin_tx:expr) => {
         fn set_metadata_option<'life0, 'async_trait>(
@@ -105,7 +105,7 @@ macro_rules! impl_embedded_set_metadata_option_method {
     };
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 macro_rules! impl_embedded_run_commit_request_method {
     ($ops:expr, $with_conn:ident, |$tx_conn:ident| $begin_tx:expr) => {
         async fn run_commit_request(
@@ -128,7 +128,7 @@ macro_rules! impl_embedded_run_commit_request_method {
     };
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 macro_rules! impl_embedded_metadata_method {
     ($with_conn:ident) => {
         fn metadata<'life0, 'async_trait>(

@@ -619,15 +619,11 @@ fn ducklake_set_commit_message_args(
     feature = "quack"
 ))]
 fn ducklake_guard_remaining_user_function_sql(sql: &str) -> Result<()> {
-    for (function_name, reason) in [(
-        "ducklake_commit",
-        "DuckLake server-side commit helper is not implemented",
-    )] {
-        if ducklake_maintenance_function_args(sql, function_name)?.is_some() {
-            return Err(DataFusionError::NotImplemented(format!(
-                "{reason} for {function_name}"
-            )));
-        }
+    let function_name = "ducklake_commit";
+    if ducklake_maintenance_function_args(sql, function_name)?.is_some() {
+        return Err(DataFusionError::NotImplemented(format!(
+            "DuckLake server-side commit helper is not implemented for {function_name}"
+        )));
     }
     Ok(())
 }
@@ -2206,6 +2202,17 @@ async fn ducklake_add_data_files(
     let builder = ParquetRecordBatchReaderBuilder::try_new(bytes::Bytes::from(parquet_bytes))
         .map_err(|err| DataFusionError::External(Box::new(err)))?;
     let record_count = builder.metadata().file_metadata().num_rows();
+    // DuckLake 1.1 catalogs record how many row groups the file has.
+    let records_row_group_count = backend
+        .metadata()
+        .await
+        .map_err(ducklake_storage_to_df_err)?
+        .format_version()
+        .is_ok_and(|version| version.supports_v1_1_metadata());
+    let row_group_count = records_row_group_count
+        .then(|| i64::try_from(builder.metadata().num_row_groups()))
+        .transpose()
+        .map_err(|_| DataFusionError::Execution("Parquet row group count is out of range".into()))?;
     ducklake_validate_added_parquet_schema(
         &plan.schema,
         builder.schema().as_ref(),
@@ -2232,6 +2239,7 @@ async fn ducklake_add_data_files(
         encryption_key: None,
         mapping_id: None,
         partial_max: None,
+        row_group_count,
     };
     backend
         .commit_append_files(vec![file])
@@ -2397,6 +2405,8 @@ fn ducklake_add_data_files_type_compatible(
             (table_type, parquet_type),
             (DuckLakeType::Timestamp, DuckLakeType::TimestampUs)
                 | (DuckLakeType::TimestampUs, DuckLakeType::Timestamp)
+                | (DuckLakeType::TimestampTz, DuckLakeType::TimestampTzNs)
+                | (DuckLakeType::TimestampTzNs, DuckLakeType::TimestampTz)
         )
         || table_type.is_valid_file_read_cast_from(parquet_type)
 }
@@ -2436,7 +2446,9 @@ fn ducklake_type_from_arrow_data_type(data_type: &DataType) -> Result<DuckLakeTy
         DataType::Timestamp(TimeUnit::Millisecond, None) => Ok(DuckLakeType::TimestampMs),
         DataType::Timestamp(TimeUnit::Microsecond, None) => Ok(DuckLakeType::Timestamp),
         DataType::Timestamp(TimeUnit::Nanosecond, None) => Ok(DuckLakeType::TimestampNs),
+        DataType::Timestamp(TimeUnit::Nanosecond, Some(_)) => Ok(DuckLakeType::TimestampTzNs),
         DataType::Timestamp(_, Some(_)) => Ok(DuckLakeType::TimestampTz),
+        DataType::Null => Ok(DuckLakeType::Null),
         DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => Ok(DuckLakeType::Varchar),
         DataType::Binary | DataType::LargeBinary | DataType::BinaryView => Ok(DuckLakeType::Blob),
         DataType::FixedSizeBinary(16) => Ok(DuckLakeType::Uuid),

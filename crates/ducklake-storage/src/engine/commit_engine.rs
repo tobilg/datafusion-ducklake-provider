@@ -6,7 +6,7 @@ use crate::commit::{
     AsyncCreateTableWithFilesCommitOps, AsyncMaintenanceCommitOps, AsyncPartitioningCommitOps,
     AsyncSortedByCommitOps,
 };
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 use crate::commit::{
     SyncCatalogObjectCommitOps, SyncColumnEvolutionCommitOps, SyncCreateTableWithFilesCommitOps,
     SyncMaintenanceCommitOps, SyncPartitioningCommitOps, SyncSortedByCommitOps,
@@ -417,19 +417,22 @@ fn validate_inlined_append(
 ) -> Result<()> {
     crate::validate_inlined_append_rows(rows_appended, batches, preserved_row_ids, context)?;
     for field in &schema.columns {
-        if !field.children.is_empty() {
-            return Err(StorageError::Unsupported(format!(
-                "Inlined append writes do not yet support nested column {}",
-                field.name
-            )));
-        }
         validate_inlined_field_type(field)?;
     }
     Ok(())
 }
 
+/// Whether values of a column can be inlined at all; each backend checks
+/// how it stores them. A struct, list or map column can be when its fields
+/// can.
 fn validate_inlined_field_type(field: &ducklake_catalog::SchemaField) -> Result<()> {
     match field.ducklake_type {
+        ducklake_catalog::DuckLakeType::Struct
+        | ducklake_catalog::DuckLakeType::List
+        | ducklake_catalog::DuckLakeType::Map => field
+            .children
+            .iter()
+            .try_for_each(validate_inlined_field_type),
         ducklake_catalog::DuckLakeType::Boolean
         | ducklake_catalog::DuckLakeType::Int8
         | ducklake_catalog::DuckLakeType::Int16
@@ -452,10 +455,12 @@ fn validate_inlined_field_type(field: &ducklake_catalog::SchemaField) -> Result<
         | ducklake_catalog::DuckLakeType::TimestampMs
         | ducklake_catalog::DuckLakeType::TimestampUs
         | ducklake_catalog::DuckLakeType::TimestampNs
+        | ducklake_catalog::DuckLakeType::TimestampTzNs
         | ducklake_catalog::DuckLakeType::TimestampTz
         | ducklake_catalog::DuckLakeType::TimeTz
         | ducklake_catalog::DuckLakeType::Interval
         | ducklake_catalog::DuckLakeType::Blob
+        | ducklake_catalog::DuckLakeType::Variant
         | ducklake_catalog::DuckLakeType::Varchar
         | ducklake_catalog::DuckLakeType::Json
         | ducklake_catalog::DuckLakeType::Uuid => Ok(()),
@@ -474,7 +479,7 @@ fn validate_positive_column_id(label: &str, column_id: i64) -> Result<()> {
     Ok(())
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn apply_sync_commit_request<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,

@@ -10,7 +10,11 @@ use crate::{Result, StorageError, ducklake_sql_string_literal, format_uuid_bytes
 
 pub const DEFAULT_PORT: u16 = 9494;
 pub const DEFAULT_SSL: bool = true;
-pub const QUACK_VERSION: u64 = 1;
+/// Quack wire-protocol version this client speaks (DuckDB 2.0).
+pub const QUACK_VERSION: u64 = 3;
+/// Idle time after which the server may drop a connection. Every request
+/// renews the lease, so this only bounds how long an unused connection lives.
+pub const DEFAULT_HEARTBEAT_TIMEOUT_SECONDS: u64 = 24 * 60 * 60;
 pub(crate) const DUCKDB_MESSAGE_TERMINATOR_FIELD_ID: u16 = 0xffff;
 pub(crate) const DUCKDB_INVALID_OPTIONAL_IDX: u64 = u64::MAX;
 
@@ -427,6 +431,7 @@ impl<'a> DuckDbBinaryReader<'a> {
                     self.read_optional_string_property(1, "server_duckdb_version")?;
                 let server_platform = self.read_optional_string_property(2, "server_platform")?;
                 let quack_version = self.read_optional_idx_property_value(3, "quack_version")?;
+                let _ = self.read_optional_idx_property_value(4, "heartbeat_timeout_seconds")?;
                 QuackResponse::Connection(ConnectionResponse {
                     header,
                     server_duckdb_version,
@@ -440,7 +445,7 @@ impl<'a> DuckDbBinaryReader<'a> {
                 let result_names = self.read_optional_string_vector_property(2, "result_names")?;
                 let needs_more_fetch = self.read_optional_bool_property(3, "needs_more_fetch")?;
                 let results = self.read_optional_data_chunk_vector_property(4, "results")?;
-                let result_uuid = self.read_hugeint_property(5, "result_uuid")?;
+                let result_uuid = self.read_hugeint_property(5, "query_uuid")?;
                 QuackResponse::Prepare(PrepareResponse {
                     header,
                     result_types,
@@ -451,17 +456,36 @@ impl<'a> DuckDbBinaryReader<'a> {
                 })
             }
             MessageType::FetchResponse => {
-                let results = self.read_optional_data_chunk_vector_property(1, "results")?;
-                let batch_index = self.read_optional_idx_property(2, "batch_index")?;
-                QuackResponse::Fetch(FetchResponse {
+                let chunk_count = self.read_optional_idx_property_value(1, "chunk_count")?;
+                let total_batches = self.read_defaulted_optional_idx_property(2)?;
+                let batch_index = self.read_defaulted_optional_idx_property(3)?;
+                self.read_object_end()?;
+                // The chunks follow the message as a blob of bare objects.
+                let mut results = Vec::new();
+                for _ in 0..chunk_count {
+                    results.push(self.read_data_chunk()?);
+                }
+                return Ok(QuackResponse::Fetch(FetchResponse {
                     header,
                     results,
+                    total_batches,
                     batch_index,
-                })
+                }));
             }
             MessageType::SuccessResponse => QuackResponse::Success(SuccessResponse { header }),
             MessageType::ErrorResponse => {
                 let message = self.read_optional_string_property(1, "message")?;
+                let _ = self.read_optional_string_property(2, "exception_type")?;
+                if self.consume_optional_field(3)? {
+                    for _ in 0..self.read_usize()? {
+                        self.read_property_begin(0, "key")?;
+                        let _ = self.read_string()?;
+                        self.read_property_begin(1, "value")?;
+                        let _ = self.read_string()?;
+                        self.read_object_end()?;
+                    }
+                }
+                let _ = self.read_optional_bool_property(4, "must_invalidate")?;
                 QuackResponse::Error(ErrorResponse { header, message })
             }
             other => {
@@ -1082,6 +1106,7 @@ impl<'a> DuckDbBinaryReader<'a> {
                 )?),
                 31 => DuckDbValue::UInt64(self.read_unsigned_leb128()?),
                 32 => DuckDbValue::TimestampTzMicros(self.read_signed_leb128()?),
+                33 => DuckDbValue::TimestampTzNanos(self.read_signed_leb128()?),
                 34 => DuckDbValue::TimeTzMicros(self.read_signed_leb128()?),
                 35 => DuckDbValue::TimeNanos(self.read_signed_leb128()?),
                 49 => {
@@ -1657,16 +1682,9 @@ impl<'a> DuckDbBinaryReader<'a> {
         row_count: usize,
         validity: Option<&[u8]>,
     ) -> Result<Vec<DuckDbValue>> {
-        self.read_property_begin(102, "data")?;
-        let count = self.read_usize()?;
-        if count != row_count {
-            return Err(StorageError::Backend(format!(
-                "DuckDB string vector row count mismatch: expected {row_count}, got {count}"
-            )));
-        }
-        let mut values = Vec::with_capacity(count);
-        for row_idx in 0..count {
-            let bytes = self.read_blob()?;
+        let rows = self.read_variable_width_vector_data(row_count, "string")?;
+        let mut values = Vec::with_capacity(rows.len());
+        for (row_idx, bytes) in rows.into_iter().enumerate() {
             if validity.is_some_and(|validity| !duckdb_validity_row_is_valid(validity, row_idx)) {
                 values.push(DuckDbValue::Null);
                 continue;
@@ -1687,18 +1705,62 @@ impl<'a> DuckDbBinaryReader<'a> {
     }
 
     pub(crate) fn read_blob_vector_data(&mut self, row_count: usize) -> Result<Vec<DuckDbValue>> {
+        Ok(self
+            .read_variable_width_vector_data(row_count, "blob")?
+            .into_iter()
+            .map(|bytes| DuckDbValue::Blob(bytes.to_vec()))
+            .collect())
+    }
+
+    /// The bytes of each row of a string or blob vector. DuckDB 2.0 writes
+    /// one blob of `u32` lengths and one of concatenated bytes; older
+    /// versions wrote a list with one entry per row.
+    fn read_variable_width_vector_data(
+        &mut self,
+        row_count: usize,
+        kind: &str,
+    ) -> Result<Vec<&'a [u8]>> {
+        if self.consume_optional_field(107)? {
+            let byte_data_length = self.read_usize()?;
+            let lengths = self.read_raw_blob_property(108, "length_data")?;
+            let bytes = self.read_raw_blob_property(109, "byte_data")?;
+            if lengths.len() != row_count.saturating_mul(4) || bytes.len() != byte_data_length {
+                return Err(StorageError::Backend(format!(
+                    "DuckDB {kind} vector length mismatch: {row_count} rows, {} length bytes, \
+                     {} of {byte_data_length} data bytes",
+                    lengths.len(),
+                    bytes.len()
+                )));
+            }
+            let mut rows = Vec::with_capacity(row_count);
+            let mut start = 0usize;
+            for row_idx in 0..row_count {
+                let len = read_u32_le(lengths, row_idx * 4)? as usize;
+                let end = start
+                    .checked_add(len)
+                    .filter(|end| *end <= bytes.len())
+                    .ok_or_else(|| {
+                        StorageError::Backend(format!(
+                            "DuckDB {kind} vector row {row_idx} exceeds its data"
+                        ))
+                    })?;
+                rows.push(&bytes[start..end]);
+                start = end;
+            }
+            return Ok(rows);
+        }
         self.read_property_begin(102, "data")?;
         let count = self.read_usize()?;
         if count != row_count {
             return Err(StorageError::Backend(format!(
-                "DuckDB blob vector row count mismatch: expected {row_count}, got {count}"
+                "DuckDB {kind} vector row count mismatch: expected {row_count}, got {count}"
             )));
         }
-        let mut values = Vec::with_capacity(count);
+        let mut rows = Vec::with_capacity(count);
         for _ in 0..count {
-            values.push(DuckDbValue::Blob(self.read_blob()?.to_vec()));
+            rows.push(self.read_blob()?);
         }
-        Ok(values)
+        Ok(rows)
     }
 
     pub(crate) fn decode_fixed_width_vector(
@@ -1723,6 +1785,8 @@ impl<'a> DuckDbBinaryReader<'a> {
         for row_idx in 0..row_count {
             let start = row_idx * width;
             let value = match logical_type.id {
+                // A `NULL` column holds no values.
+                1 => DuckDbValue::Null,
                 10 => DuckDbValue::Boolean(bytes[start] != 0),
                 11 => DuckDbValue::Int8(bytes[start] as i8),
                 12 => DuckDbValue::Int16(read_i16_le(bytes, start)?),
@@ -1746,6 +1810,7 @@ impl<'a> DuckDbBinaryReader<'a> {
                 30 => DuckDbValue::UInt32(read_u32_le(bytes, start)?),
                 31 => DuckDbValue::UInt64(read_u64_le(bytes, start)?),
                 32 => DuckDbValue::TimestampTzMicros(read_i64_le(bytes, start)?),
+                33 => DuckDbValue::TimestampTzNanos(read_i64_le(bytes, start)?),
                 34 => DuckDbValue::TimeTzMicros(read_i64_le(bytes, start)?),
                 35 => DuckDbValue::TimeNanos(read_i64_le(bytes, start)?),
                 49 => DuckDbValue::UInt128(read_duckdb_u128(bytes, start)?),
@@ -1838,6 +1903,18 @@ impl<'a> DuckDbBinaryReader<'a> {
         tag: &str,
     ) -> Result<Option<u64>> {
         let value = self.read_idx_property(field_id, tag)?;
+        Ok((value != DUCKDB_INVALID_OPTIONAL_IDX).then_some(value))
+    }
+
+    /// An `optional_idx` written with a default: absent means unset.
+    pub(crate) fn read_defaulted_optional_idx_property(
+        &mut self,
+        field_id: u16,
+    ) -> Result<Option<u64>> {
+        if !self.consume_optional_field(field_id)? {
+            return Ok(None);
+        }
+        let value = self.read_unsigned_leb128()?;
         Ok((value != DUCKDB_INVALID_OPTIONAL_IDX).then_some(value))
     }
 
@@ -2019,7 +2096,7 @@ pub(crate) const HEADER_PROPERTIES: [DuckDbPropertyDescriptor; 3] = [
     DuckDbPropertyDescriptor::new(2, "connection_id", DuckDbPropertyKind::String, true),
     DuckDbPropertyDescriptor::new(3, "client_query_id", DuckDbPropertyKind::OptionalIdx, false),
 ];
-pub(crate) const CONNECTION_REQUEST_PROPERTIES: [DuckDbPropertyDescriptor; 5] = [
+pub(crate) const CONNECTION_REQUEST_PROPERTIES: [DuckDbPropertyDescriptor; 7] = [
     DuckDbPropertyDescriptor::new(1, "auth_string", DuckDbPropertyKind::String, true),
     DuckDbPropertyDescriptor::new(2, "client_duckdb_version", DuckDbPropertyKind::String, true),
     DuckDbPropertyDescriptor::new(3, "client_platform", DuckDbPropertyKind::String, true),
@@ -2035,21 +2112,23 @@ pub(crate) const CONNECTION_REQUEST_PROPERTIES: [DuckDbPropertyDescriptor; 5] = 
         DuckDbPropertyKind::Idx,
         true,
     ),
-];
-pub(crate) const PREPARE_REQUEST_PROPERTIES: [DuckDbPropertyDescriptor; 1] =
-    [DuckDbPropertyDescriptor::new(
-        1,
-        "sql_query",
-        DuckDbPropertyKind::String,
+    DuckDbPropertyDescriptor::new(6, "client_id", DuckDbPropertyKind::String, true),
+    DuckDbPropertyDescriptor::new(
+        7,
+        "heartbeat_timeout_seconds",
+        DuckDbPropertyKind::Idx,
         true,
-    )];
-pub(crate) const FETCH_REQUEST_PROPERTIES: [DuckDbPropertyDescriptor; 1] =
-    [DuckDbPropertyDescriptor::new(
-        1,
-        "uuid",
-        DuckDbPropertyKind::HugeInt,
-        false,
-    )];
+    ),
+];
+pub(crate) const PREPARE_REQUEST_PROPERTIES: [DuckDbPropertyDescriptor; 2] = [
+    DuckDbPropertyDescriptor::new(1, "sql_query", DuckDbPropertyKind::String, true),
+    DuckDbPropertyDescriptor::new(2, "query_uuid", DuckDbPropertyKind::HugeInt, false),
+];
+pub(crate) const FETCH_REQUEST_PROPERTIES: [DuckDbPropertyDescriptor; 3] = [
+    DuckDbPropertyDescriptor::new(1, "query_uuid", DuckDbPropertyKind::HugeInt, false),
+    DuckDbPropertyDescriptor::new(2, "batch_index", DuckDbPropertyKind::Idx, true),
+    DuckDbPropertyDescriptor::new(3, "ack_index", DuckDbPropertyKind::Idx, true),
+];
 pub(crate) const DISCONNECT_REQUEST_PROPERTIES: [DuckDbPropertyDescriptor; 0] = [];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2060,6 +2139,8 @@ pub struct ConnectionRequest {
     pub client_platform: String,
     pub min_supported_quack_version: u64,
     pub max_supported_quack_version: u64,
+    pub client_id: String,
+    pub heartbeat_timeout_seconds: u64,
 }
 
 impl ConnectionRequest {
@@ -2071,6 +2152,8 @@ impl ConnectionRequest {
             client_platform: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
             min_supported_quack_version: QUACK_VERSION,
             max_supported_quack_version: QUACK_VERSION,
+            client_id: String::new(),
+            heartbeat_timeout_seconds: DEFAULT_HEARTBEAT_TIMEOUT_SECONDS,
         }
     }
 }
@@ -2079,6 +2162,8 @@ impl ConnectionRequest {
 pub struct PrepareRequest {
     pub header: MessageHeader,
     pub sql_query: String,
+    /// Zero marks catalog traffic, which the server never caches.
+    pub query_uuid: i128,
 }
 
 impl PrepareRequest {
@@ -2086,6 +2171,7 @@ impl PrepareRequest {
         Self {
             header: MessageHeader::new(MessageType::PrepareRequest, connection_id),
             sql_query: sql_query.into(),
+            query_uuid: 0,
         }
     }
 }
@@ -2094,13 +2180,19 @@ impl PrepareRequest {
 pub struct FetchRequest {
     pub header: MessageHeader,
     pub result_uuid: i128,
+    /// One-based index of the batch to fetch.
+    pub batch_index: u64,
+    /// Last batch the client has received; the server may release it.
+    pub ack_index: u64,
 }
 
 impl FetchRequest {
-    pub fn new(connection_id: impl Into<String>, result_uuid: i128) -> Self {
+    pub fn new(connection_id: impl Into<String>, result_uuid: i128, batch_index: u64) -> Self {
         Self {
             header: MessageHeader::new(MessageType::FetchRequest, connection_id),
             result_uuid,
+            batch_index,
+            ack_index: batch_index.saturating_sub(1),
         }
     }
 }
@@ -2220,15 +2312,39 @@ impl QuackRequest {
                     CONNECTION_REQUEST_PROPERTIES[4],
                     DuckDbPropertyValue::Idx(request.max_supported_quack_version),
                 ),
+                DuckDbProperty::new(
+                    CONNECTION_REQUEST_PROPERTIES[5],
+                    DuckDbPropertyValue::String(request.client_id.clone()),
+                ),
+                DuckDbProperty::new(
+                    CONNECTION_REQUEST_PROPERTIES[6],
+                    DuckDbPropertyValue::Idx(request.heartbeat_timeout_seconds),
+                ),
             ],
-            Self::Prepare(request) => vec![DuckDbProperty::new(
-                PREPARE_REQUEST_PROPERTIES[0],
-                DuckDbPropertyValue::String(request.sql_query.clone()),
-            )],
-            Self::Fetch(request) => vec![DuckDbProperty::new(
-                FETCH_REQUEST_PROPERTIES[0],
-                DuckDbPropertyValue::HugeInt(request.result_uuid),
-            )],
+            Self::Prepare(request) => vec![
+                DuckDbProperty::new(
+                    PREPARE_REQUEST_PROPERTIES[0],
+                    DuckDbPropertyValue::String(request.sql_query.clone()),
+                ),
+                DuckDbProperty::new(
+                    PREPARE_REQUEST_PROPERTIES[1],
+                    DuckDbPropertyValue::HugeInt(request.query_uuid),
+                ),
+            ],
+            Self::Fetch(request) => vec![
+                DuckDbProperty::new(
+                    FETCH_REQUEST_PROPERTIES[0],
+                    DuckDbPropertyValue::HugeInt(request.result_uuid),
+                ),
+                DuckDbProperty::new(
+                    FETCH_REQUEST_PROPERTIES[1],
+                    DuckDbPropertyValue::Idx(request.batch_index),
+                ),
+                DuckDbProperty::new(
+                    FETCH_REQUEST_PROPERTIES[2],
+                    DuckDbPropertyValue::Idx(request.ack_index),
+                ),
+            ],
             Self::Disconnect(_) => Vec::new(),
         }
     }
@@ -2316,6 +2432,7 @@ pub enum DuckDbValue {
     TimestampMicros(i64),
     TimestampNanos(i64),
     TimestampTzMicros(i64),
+    TimestampTzNanos(i64),
     TimeTzMicros(i64),
 }
 
@@ -2445,6 +2562,7 @@ impl<'a> QuackRow<'a> {
             | DuckDbValue::TimestampMicros(value)
             | DuckDbValue::TimestampNanos(value)
             | DuckDbValue::TimestampTzMicros(value)
+            | DuckDbValue::TimestampTzNanos(value)
             | DuckDbValue::TimeTzMicros(value) => *value,
             other => {
                 return Err(StorageError::Backend(format!(
@@ -3165,6 +3283,7 @@ fn duckdb_value_type_name(value: &DuckDbValue) -> &'static str {
         DuckDbValue::TimestampMicros(_) => "TIMESTAMP",
         DuckDbValue::TimestampNanos(_) => "TIMESTAMP_NS",
         DuckDbValue::TimestampTzMicros(_) => "TIMESTAMP_TZ",
+        DuckDbValue::TimestampTzNanos(_) => "TIMESTAMP_TZ_NS",
         DuckDbValue::Decimal { .. } => "DECIMAL",
         DuckDbValue::Interval { .. } => "INTERVAL",
         DuckDbValue::Uuid(_) => "UUID",
@@ -3285,6 +3404,8 @@ pub struct PrepareResponse {
 pub struct FetchResponse {
     pub header: MessageHeader,
     pub results: Vec<DuckDbDataChunk>,
+    /// Set on the terminal response: the number of batches the result had.
+    pub total_batches: Option<u64>,
     pub batch_index: Option<u64>,
 }
 
@@ -3370,8 +3491,12 @@ impl QuackConnection {
         QuackRequest::Prepare(PrepareRequest::new(self.connection_id.clone(), sql_query))
     }
 
-    pub fn fetch_request(&self, result_uuid: i128) -> QuackRequest {
-        QuackRequest::Fetch(FetchRequest::new(self.connection_id.clone(), result_uuid))
+    pub fn fetch_request(&self, result_uuid: i128, batch_index: u64) -> QuackRequest {
+        QuackRequest::Fetch(FetchRequest::new(
+            self.connection_id.clone(),
+            result_uuid,
+            batch_index,
+        ))
     }
 
     pub fn disconnect_request(&self) -> QuackRequest {
@@ -3520,6 +3645,7 @@ fn duckdb_sequence_value(logical_type: &DuckDbLogicalType, raw: i64) -> Result<D
             StorageError::Backend(format!("DuckDB sequence value {raw} exceeds UBIGINT"))
         })?),
         32 => DuckDbValue::TimestampTzMicros(raw),
+        33 => DuckDbValue::TimestampTzNanos(raw),
         34 => DuckDbValue::TimeTzMicros(raw),
         35 => DuckDbValue::TimeNanos(raw),
         49 => DuckDbValue::UInt128(u128::try_from(raw).map_err(|_| {
@@ -3576,6 +3702,7 @@ fn duckdb_logical_type(type_id: u64) -> Result<DuckDbLogicalType> {
         30 => "UINTEGER",
         31 => "UBIGINT",
         32 => "TIMESTAMP_TZ",
+        33 => "TIMESTAMP_TZ_NS",
         34 => "TIME_TZ",
         35 => "TIME_NS",
         36 => "BIT",
@@ -3616,8 +3743,9 @@ fn duckdb_physical_type(logical_type: &DuckDbLogicalType) -> Result<DuckDbPhysic
         10 => DuckDbPhysicalType::Bool,
         11 => DuckDbPhysicalType::Int8,
         12 => DuckDbPhysicalType::Int16,
-        13 | 15 => DuckDbPhysicalType::Int32,
-        14 | 16 | 17 | 18 | 19 | 20 | 32 | 34 | 35 => DuckDbPhysicalType::Int64,
+        // DuckDB stores a `NULL` column as INT32.
+        1 | 13 | 15 => DuckDbPhysicalType::Int32,
+        14 | 16 | 17 | 18 | 19 | 20 | 32 | 33 | 34 | 35 => DuckDbPhysicalType::Int64,
         21 => {
             let (width, scale) = logical_type.decimal_width_scale().ok_or_else(|| {
                 StorageError::Backend("DuckDB DECIMAL logical type is missing width/scale".into())

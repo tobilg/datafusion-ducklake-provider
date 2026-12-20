@@ -59,7 +59,7 @@ where
     }
 }
 
-#[cfg(any(feature = "postgres", feature = "quack", test))]
+#[cfg(any(feature = "postgres", feature = "quack"))]
 pub(crate) fn collect_embedded_rows<T, R, Rows, Map>(rows: Rows, mut map: Map) -> Result<Vec<T>>
 where
     Rows: IntoIterator<Item = R>,

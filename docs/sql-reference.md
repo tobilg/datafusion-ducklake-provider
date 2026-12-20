@@ -65,7 +65,46 @@ Supported options:
 | `DATA_INLINING_ROW_LIMIT` | Connection-local inlining threshold override. |
 | `WRITE_DELETION_VECTORS` | Connection-local delete-vector write option. |
 | `META_*` | Connection-local metadata option override. |
-| `AUTOMATIC_MIGRATION`, `ENCRYPTED`, `BACKEND` | Parsed for compatibility. Migration and encryption support are still limited where the underlying behavior is not implemented. |
+| `DUCKLAKE_VERSION` | DuckLake format version, `'1.0'` or `'1.1'`. Sets the version of a newly created catalog, or the version an existing catalog must have. See [Catalog format versions](#catalog-format-versions). |
+| `AUTOMATIC_MIGRATION` | Migrates an existing `1.0` catalog to `1.1` (or to `DUCKLAKE_VERSION`) while attaching. |
+| `ENCRYPTED`, `BACKEND` | Parsed for compatibility. Encryption support is still limited where the underlying behavior is not implemented. |
+
+### Catalog format versions
+
+The provider reads and writes DuckLake `1.0` and `1.1` catalogs. The version
+is stored in the catalog, and every attach uses the catalog at that version
+unless told otherwise:
+
+| Situation | Result |
+|---|---|
+| New catalog | Created at `DUCKLAKE_VERSION`, else `ducklake.default_version`, else `1.1`. |
+| Existing catalog, no options | Used at its own version. A `1.0` catalog stays `1.0`. |
+| Existing `1.0` catalog with `AUTOMATIC_MIGRATION true` | Migrated to `1.1`, unless `DUCKLAKE_VERSION '1.0'` pins it. |
+| Existing `1.0` catalog with `DUCKLAKE_VERSION '1.1'` only | Rejected with a version mismatch error that names `AUTOMATIC_MIGRATION`. |
+| Existing `1.1` catalog with `DUCKLAKE_VERSION '1.0'` | Rejected: a catalog cannot be downgraded. |
+| Catalog older than `1.0` | Rejected. Migrate it to `1.0` with the DuckDB `ducklake` extension first. |
+
+```sql
+ATTACH 'ducklake:sqlite:metadata.sqlite' AS lake (AUTOMATIC_MIGRATION true);
+ATTACH 'ducklake:sqlite:new.sqlite' AS pinned (DATA_PATH 'data/', DUCKLAKE_VERSION '1.0');
+```
+
+The migration runs in one metadata transaction and does not create a
+snapshot. It adds the `1.1` metadata columns and the
+`ducklake_view_column_tag` table, renames the system columns of inlined data
+tables to `_ducklake_row_id`, `_ducklake_begin_snapshot` and
+`_ducklake_end_snapshot`, and clears file and table statistics bounds that
+`1.0` writers could record imprecisely for `FLOAT`, `TIMESTAMP` and
+`TIMESTAMPTZ` columns of added files. It stops without changing anything if a
+table with inlined data has a column named like one of the renamed system
+columns; rename that column and flush the inlined data first. Clients that
+only support `1.0` can no longer open a migrated catalog.
+
+In a `1.1` catalog, top-level column names that start with `_ducklake_`
+(compared case-insensitively) are reserved, so `CREATE TABLE`,
+`ADD COLUMN` and `RENAME COLUMN` reject them. In a `1.0` catalog only
+`row_id`, `begin_snapshot` and `end_snapshot` are refused, and only for
+inlined writes.
 
 Creation support today:
 
@@ -106,6 +145,7 @@ Supported settings:
 | `ducklake.target_file_size` | unset | Session override for append and compaction target file size. When unset, scoped DuckLake metadata `target_file_size` is used; if that is also unset, the provider falls back to 512 MiB. |
 | `ducklake.max_retry_count` | `10` | Maximum retry count for retryable DuckLake write conflicts. |
 | `ducklake.default_data_inlining_row_limit` | `10` | Session fallback for append-time data inlining when no scoped DuckLake `data_inlining_row_limit` metadata option exists. This is the DataFusion spelling of DuckDB's `ducklake_default_data_inlining_row_limit`. |
+| `ducklake.default_version` | unset | DuckLake format version, `'1.0'` or `'1.1'`, for catalogs created by `ATTACH` without `DUCKLAKE_VERSION`. When unset, new catalogs use the latest supported version. Existing catalogs keep their version. This is the DataFusion spelling of DuckDB's `ducklake_default_version`. |
 | `ducklake.contain_paths` | `false` | Reject resolved read/write/maintenance paths that escape the catalog `data_path`. The default trusts the catalog, matching the reference DuckLake behavior. |
 
 DataFusion dotted spelling:
@@ -122,9 +162,11 @@ DuckDB-compatible aliases through `ducklake_sql`:
 SET ducklake_target_file_size = '128MB';
 SET ducklake_max_retry_count = 20;
 SET ducklake_default_data_inlining_row_limit = 0;
+SET ducklake_default_version = '1.0';
 RESET ducklake_target_file_size;
 RESET ducklake_max_retry_count;
 RESET ducklake_default_data_inlining_row_limit;
+RESET ducklake_default_version;
 ```
 
 Size values accept plain byte counts and common binary/decimal suffixes accepted
@@ -157,7 +199,9 @@ persisted catalog `data_path` unless `OVERRIDE_DATA_PATH true` is supplied.
 | `CREATE_IF_NOT_EXISTS` | `true` unless `READ_ONLY` is specified. |
 | `READ_ONLY` | `false`; any snapshot-pinned attach is registered read-only. |
 | `OVERRIDE_DATA_PATH` | `false`. |
-| `AUTOMATIC_MIGRATION` | `false`; version mismatches fail unless explicitly requested, and automatic migration is not implemented yet. |
+| `DUCKLAKE_VERSION` for a new catalog | `ducklake.default_version` if set, otherwise `1.1`. |
+| `DUCKLAKE_VERSION` for an existing catalog | The catalog's own version; nothing is migrated. |
+| `AUTOMATIC_MIGRATION` | `false`; attaching a `1.0` catalog with `DUCKLAKE_VERSION '1.1'` fails unless it is set. |
 | `ENCRYPTED` on new catalogs | `false` unless `ENCRYPTED true` is supplied. Encrypted data-file reads/writes are not currently supported. |
 | SQLite `BUSY_TIMEOUT` | 5000 ms. |
 | Quack port | 9494 when the URI omits a port. |
@@ -979,6 +1023,35 @@ DROP VIEW lake.main.v_numbers;
 `DROP VIEW` should be executed through `ducklake_sql` when you need DuckLake view
 metadata to close rather than only deregistering a DataFusion table object.
 
+### Nested Schemas
+
+A DuckLake `1.1` catalog can hold schemas inside schemas. Through
+`ducklake_sql`, name each level of the path:
+
+```sql
+CREATE SCHEMA lake.sales;
+CREATE SCHEMA lake.sales.europe;
+CREATE TABLE lake.sales.europe.orders (id INT);
+SELECT * FROM lake.sales.europe.orders;
+DROP SCHEMA lake.sales CASCADE;
+```
+
+DataFusion itself knows one schema level, so a nested schema is registered
+as one schema whose name joins the path with dots. The table above is also
+`lake."sales.europe".orders`, and that is the name plain DataFusion APIs and
+`SHOW TABLES` use.
+
+- The parent schema must exist. In a `1.0` catalog, creating a nested schema
+  fails with `DuckLake 1.0 does not support nested schemas`.
+- `DROP SCHEMA` of a schema that has nested schemas needs `CASCADE`, and then
+  drops them and their tables and views too.
+- A schema that is not nested may itself have a dot in its name
+  (`CREATE SCHEMA lake."a.b"`). If a nested schema `a` / `b` exists as well,
+  the name `a.b` refers to the schema that is not nested.
+- A path is rewritten in table names only. A column reference that spells
+  out the schema path (`lake.sales.europe.orders.id`) is not supported; use
+  a table alias.
+
 SQLite-backed catalogs also support:
 
 ```sql
@@ -987,6 +1060,67 @@ COMMENT ON VIEW lake.main.v_numbers IS NULL;
 ```
 
 `COMMENT ON VIEW IF EXISTS` is not supported.
+
+In a `1.1` catalog, a column of a view can be commented as well:
+
+```sql
+COMMENT ON COLUMN lake.main.v_numbers.name IS 'display name';
+COMMENT ON COLUMN lake.main.v_numbers.name IS NULL;
+```
+
+In a `1.0` catalog this fails with
+`DuckLake 1.0 does not support COMMENT ON COLUMN for views`.
+
+## Variant Columns
+
+With the `variant` cargo feature, which is on by default,
+`DuckLakeSessionContext` registers the types and functions of
+[`datafusion-variant`](https://crates.io/crates/datafusion-variant). A plain
+`SessionContext` gets them from `register_ducklake_variant_support`.
+
+```sql
+CREATE TABLE lake.main.events (id INT, payload VARIANT);
+INSERT INTO lake.main.events VALUES
+  (1, parse_json('{"user": "ada", "tags": ["a", "b"], "n": 3}')),
+  (2, parse_json('{"user": "bob", "n": 12}'));
+SELECT id,
+       payload:user::VARCHAR AS user,
+       variant_get(payload, '$.tags[0]', 'VARCHAR') AS first_tag,
+       to_json(payload) AS json
+FROM lake.main.events;
+```
+
+- `parse_json(text)` builds a variant from JSON, and `to_json(v)` renders one
+  as JSON.
+- `variant_get(v, path)` returns the variant at `path`, and
+  `variant_get(v, path, type)` casts it to a SQL type. A path starts with `$`
+  and continues with `.field`, `['field']` and `[n]` steps.
+  `try_variant_get` returns `NULL` instead of failing on a value it cannot
+  cast.
+- `v:field` is `variant_get(v, '$.field')`, and a cast of it, such as
+  `v:n::BIGINT`, is the typed `variant_get`.
+
+A variant column is exposed as the Parquet Variant layout: a struct of
+`metadata` and `value` binary children tagged with the `arrow.parquet.variant`
+extension type.
+
+### Writing Variant Columns
+
+A top-level variant column is written to Parquet shredded as DuckDB shreds
+it. For each path the most common value type of the file's first row group
+becomes a typed column; values of another type stay in the variant's `value`.
+Each path whose values are all shredded or `NULL` gets a
+`ducklake_file_variant_stats` row and an entry in the column's `extra_stats`.
+A filter on `variant_get(v, path, type)` or `v:field::type` uses these stats
+to skip data files.
+
+Rows are inlined when the catalog can hold a variant: natively in DuckDB-file
+and Quack catalogs, and as Parquet Variant bytes in SQLite and Postgres
+catalogs at DuckLake `1.1`. A `1.0` SQLite or Postgres catalog writes them to
+data files, as DuckDB does.
+
+A variant inside a list, struct or map is read but not written. See
+[known-limitations.md](known-limitations.md#variant).
 
 ## Alter Table
 
@@ -1007,6 +1141,10 @@ Rules:
 - `NOT NULL` new columns require a non-NULL default.
 - Generated columns and extra column constraints are not supported.
 - Nested paths use dotted DuckDB-style paths through `ducklake_sql`.
+- In a `1.1` catalog the column type may also be `TIMESTAMPTZ_NS`
+  (nanosecond timestamp with time zone) or `"NULL"` (a column that holds
+  only NULL). A `1.0` catalog rejects both. A DataFusion
+  `TIMESTAMP WITH TIME ZONE` column is still created as `timestamptz`.
 
 ### Drop Column
 
@@ -1081,8 +1219,11 @@ ALTER TABLE lake.main.events SET PARTITIONED BY (year(event_ts), month(event_ts)
 ALTER TABLE lake.main.events RESET PARTITIONED BY;
 ```
 
-Supported transforms are the implemented DuckLake partition transforms. Unknown
-or unsupported transform functions fail closed.
+Supported transforms are `year`, `month`, `day`, `hour`, `bucket(n, column)`
+and, in `1.1` catalogs, `epoch_year`, `epoch_month`, `epoch_day` and
+`epoch_hour`. The `epoch_*` transforms count whole units since 1970-01-01 in
+UTC (so `epoch_month` of March 2020 is `602`) and take a date or timestamp
+column. Unknown transform functions fail closed.
 
 ## Sorting
 

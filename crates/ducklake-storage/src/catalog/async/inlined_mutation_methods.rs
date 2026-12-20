@@ -219,6 +219,22 @@ where
     .await
 }
 
+/// System column names of the catalog's inlined data tables, read from its
+/// format version inside the executor's transaction.
+pub(crate) async fn inlined_system_columns<E>(
+    executor: &E,
+) -> Result<crate::inlined_values::InlinedSystemColumns>
+where
+    E: AsyncInlinedMutationExecutor + Sync,
+{
+    let version = executor
+        .query_optional_inlined_string(crate::inlined_values::catalog_version_sql(
+            &executor.inlined_metadata_table_identifier("ducklake_metadata"),
+        ))
+        .await?;
+    crate::inlined_values::InlinedSystemColumns::for_catalog_version(version.as_deref())
+}
+
 pub(crate) async fn apply_inlined_data_deletions<E>(
     executor: &E,
     deletions: &[InlinedDataDeletionCommit],
@@ -227,7 +243,11 @@ pub(crate) async fn apply_inlined_data_deletions<E>(
 where
     E: AsyncInlinedMutationExecutor + Sync,
 {
+    if deletions.is_empty() {
+        return Ok(0);
+    }
     crate::inlined_values::apply_inlined_data_deletions_bulk_sql_async(
+        inlined_system_columns(executor).await?,
         deletions,
         new_snapshot,
         |table_name| executor.inlined_data_table_identifier(table_name),
@@ -248,6 +268,7 @@ where
     E: AsyncInlinedMutationExecutor + AsyncCatalogQueryExecutor + Sync,
 {
     crate::inlined_values::ensure_inlined_data_table_async(
+        inlined_system_columns(executor).await?,
         table_id,
         schema_version,
         schema,
@@ -255,16 +276,26 @@ where
         |value| executor.quote_inlined_identifier(value),
         |table_name| executor.inlined_data_table_identifier(table_name),
         |table_id, schema_version| async move {
-            executor
+            let schema_version = executor
+                .query_inlined_i64(crate::catalog_queries::inlined_data_schema_version_sql(
+                    &executor.inlined_metadata_table_identifier("ducklake_schema_versions"),
+                    &executor.inlined_metadata_table_identifier("ducklake_column"),
+                    table_id,
+                    schema_version,
+                ))
+                .await?;
+            let existing = executor
                 .query_optional_inlined_string(format!(
                     "SELECT table_name \
                      FROM {} \
-                     WHERE table_id = {} AND schema_version = {}",
+                     WHERE table_id = {} AND schema_version >= {} \
+                     ORDER BY schema_version DESC LIMIT 1",
                     executor.inlined_metadata_table_identifier("ducklake_inlined_data_tables"),
                     table_id.0,
                     schema_version
                 ))
-                .await
+                .await?;
+            Ok((schema_version, existing))
         },
         |table_id, table_name, schema_version| async move {
             executor
@@ -290,7 +321,11 @@ pub(crate) async fn delete_flushed_inlined_data<E>(
 where
     E: AsyncInlinedMutationExecutor + Sync,
 {
+    if flushed_tables.is_empty() {
+        return Ok(0);
+    }
     crate::inlined_values::delete_flushed_inlined_data_bulk_sql_async(
+        inlined_system_columns(executor).await?,
         flushed_tables,
         flush_snapshot,
         |table_name| executor.inlined_data_table_identifier(table_name),
@@ -327,10 +362,16 @@ pub(crate) async fn close_inlined_data_rows_for_table<E>(
 where
     E: AsyncInlinedMutationExecutor + AsyncCatalogQueryExecutor + Sync,
 {
+    let mut columns = None;
     for table_name in executor.inlined_data_table_names(table_id).await? {
         if executor.inlined_table_exists(table_name.clone()).await? {
+            let columns = match columns {
+                Some(columns) => columns,
+                None => *columns.insert(inlined_system_columns(executor).await?),
+            };
             executor
                 .execute_inlined_sql(crate::inlined_values::close_all_inlined_data_rows_sql(
+                    columns,
                     &executor.inlined_data_table_identifier(&table_name),
                     &new_snapshot.to_string(),
                 ))

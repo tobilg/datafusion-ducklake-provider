@@ -11,9 +11,12 @@ Real server tests use the repo-local compose stack:
 docker compose -f docker-compose.integration.yml up -d postgres minio minio-client
 ```
 
+MinIO runs from Chainguard's `minio` and `minio-client` images. Once MinIO is
+healthy, `minio-client` creates the `mybucket` bucket and exits.
+
 DuckDB-produced oracle tests require a DuckDB CLI with the `ducklake`,
 `postgres`, `httpfs`, and `quack` extensions available. CI installs DuckDB
-v1.5.4 through the pinned helper:
+v2.0.1 through the pinned helper:
 
 ```sh
 scripts/install-duckdb-cli.sh
@@ -49,7 +52,7 @@ constrained environments.
 The long-term compatibility target is the upstream DuckDB DuckLake sqllogictest
 suite under `external-projects/ducklake/test`. The `external-projects/ducklake`
 and `external-projects/duckdb-quack` references are tracked as git submodules on
-the `v1.5-variegata` branch so CI can fetch the same corpus and C++ reference
+the `v2.0-cyanoptera` branch so CI can fetch the same corpus and C++ reference
 code that local development uses.
 
 Initialize or refresh them with:
@@ -69,18 +72,24 @@ DUCKLAKE_UPSTREAM_TEST_REQUIRED=1 scripts/check-ducklake-upstream-test-corpus.sh
 
 That check verifies the upstream corpus is present, fully classified by
 `scripts/ducklake-upstream-test-manifest.py`, and has not drifted away from the
-current pinned compatibility baseline. By default it requires exactly 483
-sqllogictest files and exact lane counts for the pinned `v1.5-variegata`
+current pinned compatibility baseline. By default it requires exactly 1079
+sqllogictest files and exact lane counts for the pinned `v2.0-cyanoptera`
 submodules:
 
 ```text
-duckdb_extension_reference=139
-live_backend_oracle=3
-mixed_oracle_candidate=0
-provider_read_oracle=159
-unsupported_or_fail_closed=23
-write_maintenance_oracle=159
+duckdb_extension_reference=263
+live_backend_oracle=18
+mixed_oracle_candidate=40
+provider_read_oracle=440
+unsupported_or_fail_closed=25
+write_maintenance_oracle=293
 ```
+
+Upstream files added after the coverage baseline
+(`scripts/ducklake-upstream-baseline.txt`, the 483 files of the previous
+`v1.5-variegata` pin) are classified like every other file. Reference-only files
+among them that have no category reason yet are recorded as
+`added_after_baseline_pending_triage`.
 
 The exact file count can be overridden or disabled with
 `DUCKLAKE_UPSTREAM_TEST_EXACT_COUNT`. The lane-count baseline can be overridden
@@ -88,13 +97,13 @@ or disabled with `DUCKLAKE_UPSTREAM_TEST_EXACT_LANE_COUNTS`; use a comma-separat
 `LANE=COUNT` list.
 
 The gate also asserts the currently executable subsets. The SQLite-backed
-provider-read subset defaults to exactly 613 provider-readable query blocks and
+provider-read subset defaults to exactly 610 provider-readable query blocks and
 can be adjusted with `DUCKLAKE_UPSTREAM_TEST_MIN_EXECUTABLE_PROVIDER_READ_BLOCKS`
 or `DUCKLAKE_UPSTREAM_TEST_EXACT_EXECUTABLE_PROVIDER_READ_BLOCKS`. The
 catalog-provider view/time-travel subset defaults to exactly 47 query blocks and can be
 adjusted with `DUCKLAKE_UPSTREAM_TEST_MIN_CATALOG_PROVIDER_READ_BLOCKS` or
 `DUCKLAKE_UPSTREAM_TEST_EXACT_CATALOG_PROVIDER_READ_BLOCKS`. The
-write-maintenance oracle subset defaults to exactly 160 executable compatibility
+write-maintenance oracle subset defaults to exactly 308 executable compatibility
 assertions and can be adjusted with
 `DUCKLAKE_UPSTREAM_TEST_MIN_WRITE_MAINTENANCE_ORACLE_ASSERTIONS` or
 `DUCKLAKE_UPSTREAM_TEST_EXACT_WRITE_MAINTENANCE_ORACLE_ASSERTIONS`. The
@@ -102,10 +111,10 @@ live-backend oracle subset defaults to exactly 2 executable compatibility
 assertions and can be adjusted with
 `DUCKLAKE_UPSTREAM_TEST_MIN_LIVE_BACKEND_ASSERTIONS` or
 `DUCKLAKE_UPSTREAM_TEST_EXACT_LIVE_BACKEND_ASSERTIONS`. The
-DuckDB-file provider-read subset defaults to exactly 554 query blocks and can be
+DuckDB-file provider-read subset defaults to exactly 551 query blocks and can be
 adjusted with `DUCKLAKE_UPSTREAM_TEST_MIN_DUCKDB_FILE_PROVIDER_READ_BLOCKS` or
 `DUCKLAKE_UPSTREAM_TEST_EXACT_DUCKDB_FILE_PROVIDER_READ_BLOCKS`. The
-fail-closed subset defaults to exactly 23 assertions and can be adjusted with
+fail-closed subset defaults to exactly 17 assertions and can be adjusted with
 `DUCKLAKE_UPSTREAM_TEST_MIN_FAIL_CLOSED_ASSERTIONS` or
 `DUCKLAKE_UPSTREAM_TEST_EXACT_FAIL_CLOSED_ASSERTIONS`. The unsupported-surface
 regression subset defaults to exactly 19 assertions and can be adjusted with
@@ -142,7 +151,11 @@ gate. This is the DuckLake spec-compatibility gate. It runs the existing
 DuckDB-reference oracle suites as behavior-family shards and live backend
 suites, then checks
 `scripts/check-upstream-oracle-coverage.py` with a default minimum of 90% over
-applicable upstream DuckLake tests. Reference-only DuckDB extension surfaces
+applicable upstream DuckLake tests in the coverage baseline
+(`scripts/ducklake-upstream-baseline.txt`). Upstream files added after that
+baseline are reported separately as new-upstream coverage and are gated only by
+`DUCKLAKE_UPSTREAM_ORACLE_NEW_MIN_PERCENT` (default `0`), which is raised as new
+files gain executable oracle coverage. Reference-only DuckDB extension surfaces
 such as secrets, migration, macros, hidden DuckDB metadata catalogs, parser-only
 session behavior, and benchmark workloads are excluded from that denominator
 only when the manifest records an explicit reason.
@@ -330,10 +343,14 @@ Current direct profile coverage:
 
 | Profile | Direct files |
 |---|---|
-| `sqlite-local` | all 483 upstream sqllogictest files, with block-level strict skip accounting |
-| `duckdb-file` | all 483 upstream sqllogictest files, with block-level strict skip accounting |
-| `postgres-minio` | all 483 upstream sqllogictest files when the live profile is available |
-| `quack-live` | all 483 upstream sqllogictest files when the live profile is available |
+| `sqlite-local` | the 481 coverage-baseline upstream sqllogictest files present upstream, with block-level strict skip accounting |
+| `duckdb-file` | the 481 coverage-baseline upstream sqllogictest files present upstream, with block-level strict skip accounting |
+| `postgres-minio` | the 481 coverage-baseline upstream sqllogictest files when the live profile is available |
+| `quack-live` | the 481 coverage-baseline upstream sqllogictest files when the live profile is available |
+
+Upstream files added after the coverage baseline are deferred from direct replay
+until they are triaged. Set `DUCKLAKE_UPSTREAM_SQLLOGIC_INCLUDE_NEW=1` to replay
+all classified upstream files locally.
 
 Set `DUCKLAKE_UPSTREAM_TEST_ROOT` when the upstream DuckLake checkout is not at
 `external-projects/ducklake/test`. Setting `DUCKLAKE_UPSTREAM_SQLLOGIC_FILES`
@@ -472,14 +489,27 @@ DuckDB/Postgres oracle is also wired: DuckDB creates the Postgres catalog,
 DataFusion writes and flushes inlined file-deletion metadata, and DuckDB reads
 latest plus version-pinned snapshots after the flush.
 
+Upstream `VARIANT` files use DuckDB-only SQL, such as implicit casts to
+`VARIANT`, `variant_typeof` and `v.field`, so the direct replay skips their
+blocks. They run as variant read/write oracles in `duckdb_oracle.rs` instead.
+DuckDB replays the file into a SQLite catalog, and for each table with a
+top-level `VARIANT` column:
+
+- DataFusion reads the values DuckDB reads.
+- A DataFusion `CREATE TABLE AS` copy carries the `ducklake_file_variant_stats`
+  rows, the variant `extra_stats` and the table stats of every column of a
+  DuckDB copy, apart from `column_size_bytes` and the order of the paths.
+- DuckDB reads the DataFusion copy as it reads the original.
+
+Files whose tables have variants only inside lists, structs or maps, or that
+need transactions or a legacy catalog file, are not part of this oracle.
+
 Unsupported/fail-closed adapters are counted separately from provider-read and
 write-maintenance oracles. Fail-closed adapters map upstream sqllogictests for
-surfaces such as generated columns, unsupported constraints, encryption,
-unsupported DuckLake type metadata, and VARIANT to local regressions that prove
+surfaces such as generated columns, unsupported constraints, encryption, and
+unsupported DuckLake type metadata to local regressions that prove
 `datafusion-ducklake-provider` refuses the SQL, catalog, or file metadata before
-scan/write execution. VARIANT is fail-closed until Parquet variant decoding and
-DuckDB-equivalent value/stat semantics are implemented, so encoded bytes are not
-silently exposed as `Binary`. Unsupported-surface regressions cover DuckDB-only
+scan/write execution. Unsupported-surface regressions cover DuckDB-only
 SQL surfaces, currently geometry `GEOMETRY`/WKT/stat display syntax, with
 DataFusion/provider-native checks that preserve the same DuckLake metadata
 invariant. They do not claim direct SQL replay or full feature compatibility for
@@ -512,7 +542,7 @@ NULL semantics.
 
 The DuckDB reference exposes DuckLake `filename`, `file_row_number`,
 `file_index`, `rowid`, and `snapshot_id` as hidden scan columns: explicit
-references resolve, but `SELECT *` does not include them. DataFusion 55 exposes
+references resolve, but `SELECT *` does not include them. DataFusion 56 exposes
 only `TableProvider::schema()` to SQL name resolution and wildcard expansion, so
 DuckLake uses a virtual-visible provider for name binding plus an opt-in
 `register_ducklake_virtual_column_analyzer` rule that strips wildcard-expanded
@@ -1172,7 +1202,7 @@ lowers DuckDB's `DELETE ... USING` shape by materializing the source ids through
 DataFusion and issuing an equivalent provider-local `DELETE ... WHERE id IN
 (...)`; DuckDB then validates the final count. Direct
 DataFusion `DELETE ... WHERE id IN (SELECT ...)` is intentionally not used here
-because DataFusion 55's DML filter extraction can drop non-target-table
+because DataFusion's DML filter extraction (observed with DataFusion 55) can drop non-target-table
 predicates before the `TableProvider::delete_from` boundary.
 The delete-ignore-extra-columns adapter follows the invariant in upstream
 `delete/delete_ignore_extra_columns.test` with a local equivalent fixture because

@@ -108,11 +108,13 @@ macro_rules! impl_embedded_catalog_params {
                         $i64_expr
                     }
                     $crate::catalog_queries::CatalogParam::OptI64(None) => $null,
-                    $crate::catalog_queries::CatalogParam::OptString(Some(value)) => {
+                    $crate::catalog_queries::CatalogParam::OptString(Some(value))
+                    | $crate::catalog_queries::CatalogParam::StatsBound(Some(value)) => {
                         let $string_value = value.clone();
                         $string_expr
                     }
-                    $crate::catalog_queries::CatalogParam::OptString(None) => $null,
+                    $crate::catalog_queries::CatalogParam::OptString(None)
+                    | $crate::catalog_queries::CatalogParam::StatsBound(None) => $null,
                     $crate::catalog_queries::CatalogParam::OptBool(Some(value)) => {
                         let $bool_value = *value;
                         $bool_expr

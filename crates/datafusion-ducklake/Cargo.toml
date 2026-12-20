@@ -1,6 +1,6 @@
 [package]
 name = "datafusion-ducklake-provider"
-version = "0.2.0"
+version = "0.3.0"
 description = "Apache DataFusion providers for the DuckLake table format."
 edition.workspace = true
 license.workspace = true
@@ -17,8 +17,9 @@ chrono.workspace = true
 crc32fast.workspace = true
 datafusion.workspace = true
 datafusion-datasource.workspace = true
-ducklake-catalog = { version = "0.2.0", path = "../ducklake-catalog" }
-ducklake-storage = { version = "0.2.0", path = "../ducklake-storage", default-features = false }
+datafusion-variant = { workspace = true, optional = true }
+ducklake-catalog = { version = "0.3.0", path = "../ducklake-catalog" }
+ducklake-storage = { version = "0.3.0", path = "../ducklake-storage", default-features = false }
 futures-util.workspace = true
 parquet.workspace = true
 roaring.workspace = true
@@ -29,7 +30,7 @@ tokio.workspace = true
 uuid.workspace = true
 
 [features]
-default = ["sqlite"]
+default = ["sqlite", "variant"]
 embedded = ["sqlite", "duckdb"]
 remote = ["postgres", "quack"]
 object-store-s3 = ["ducklake-storage/object-store-s3"]
@@ -37,6 +38,9 @@ sqlite = ["ducklake-storage/sqlite"]
 duckdb = ["ducklake-storage/duckdb"]
 postgres = ["ducklake-storage/postgres"]
 quack = ["ducklake-storage/quack"]
+# Registers the `datafusion-variant` VARIANT type and functions in
+# `DuckLakeSessionContext` sessions.
+variant = ["dep:datafusion-variant"]
 
 [[example]]
 name = "sqlite_table"

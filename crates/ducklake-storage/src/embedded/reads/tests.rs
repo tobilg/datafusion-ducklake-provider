@@ -23,7 +23,7 @@ fn descriptors_render_postgres_qualified_sql() {
     );
     assert_eq!(
         schemas_at(SnapshotId(9)).render_postgres("m"),
-        "SELECT schema_id, schema_uuid::TEXT, begin_snapshot, end_snapshot, schema_name, path, path_is_relative FROM \"m\".\"ducklake_schema\" WHERE $1 >= begin_snapshot AND (end_snapshot IS NULL OR $1 < end_snapshot) ORDER BY schema_name"
+        "SELECT s.schema_id, schema_uuid::TEXT, s.begin_snapshot, s.end_snapshot, s.schema_name, s.path, s.path_is_relative, (SELECT parent_schema_id FROM \"m\".\"ducklake_schema\" p WHERE p.schema_id = s.schema_id AND p.begin_snapshot = s.begin_snapshot LIMIT 1) FROM \"m\".\"ducklake_schema\" s CROSS JOIN (SELECT CAST(NULL AS BIGINT) AS parent_schema_id) fallback WHERE $1 >= s.begin_snapshot AND (s.end_snapshot IS NULL OR $1 < s.end_snapshot) ORDER BY s.schema_name"
     );
 }
 
@@ -36,7 +36,7 @@ fn descriptors_render_quack_qualified_sql() {
     );
     assert_eq!(
         schemas_at(SnapshotId(9)).render_quack_with_metadata_catalog(Some("m")),
-        "SELECT schema_id, schema_uuid, begin_snapshot, end_snapshot, schema_name, path, path_is_relative FROM \"m\".\"ducklake_schema\" WHERE 9 >= begin_snapshot AND (end_snapshot IS NULL OR 9 < end_snapshot) ORDER BY schema_name"
+        "SELECT s.schema_id, schema_uuid, s.begin_snapshot, s.end_snapshot, s.schema_name, s.path, s.path_is_relative, (SELECT parent_schema_id FROM \"m\".\"ducklake_schema\" p WHERE p.schema_id = s.schema_id AND p.begin_snapshot = s.begin_snapshot LIMIT 1) FROM \"m\".\"ducklake_schema\" s CROSS JOIN (SELECT CAST(NULL AS BIGINT) AS parent_schema_id) fallback WHERE 9 >= s.begin_snapshot AND (s.end_snapshot IS NULL OR 9 < s.end_snapshot) ORDER BY s.schema_name"
     );
 }
 

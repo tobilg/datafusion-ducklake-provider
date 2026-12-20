@@ -1,7 +1,7 @@
 use arrow::record_batch::RecordBatch;
 #[cfg(any(feature = "postgres", feature = "quack"))]
 use async_trait::async_trait;
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 use ducklake_catalog::DeleteFileId;
 use ducklake_catalog::{
     ColumnEntry, ColumnId, DeleteFormat, SchemaEntry, SchemaId, SnapshotId, TableEntry, TableId,
@@ -9,7 +9,7 @@ use ducklake_catalog::{
 };
 use std::borrow::Cow;
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 use crate::InlinedDataAppend;
 use crate::{
     ActivePartitionSpec, ActiveSortSpec, AddColumn, AddColumnCommit, AppendFile,
@@ -354,7 +354,7 @@ fn planned_append_table_stats_update(
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn apply_append_table_stats_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -429,7 +429,7 @@ fn planned_inlined_append_table_stats_update(
     })
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn apply_inlined_append_table_stats_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -515,7 +515,7 @@ fn planned_delete_table_stats_update(
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn apply_delete_table_stats_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -630,7 +630,7 @@ fn planned_table_change_stats_update(
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn apply_table_change_table_stats_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -706,7 +706,7 @@ fn planned_create_table_stats_insert(
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn apply_create_table_stats_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -796,7 +796,7 @@ fn planned_truncate_table_stats_reset(
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn apply_truncate_table_stats_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -828,7 +828,7 @@ where
     Ok(())
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn apply_truncate_table_effects_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -866,7 +866,7 @@ where
     plan.validate_inlined_rows_deleted(inlined_rows_deleted)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn finish_snapshot_commit_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -1052,6 +1052,7 @@ fn inlined_column_stats_append_file(
         encryption_key: None,
         mapping_id: None,
         partial_max: None,
+        row_group_count: None,
     })
 }
 
@@ -1073,7 +1074,7 @@ fn inlined_append_column_stats_files(
         .collect()
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn apply_table_column_stats_append_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -1252,7 +1253,7 @@ fn planned_delete_file_writes(
         .collect()
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn insert_planned_data_files_sync<'tx, O, P>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -1304,7 +1305,7 @@ where
     Ok(())
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn insert_planned_delete_files_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -1351,7 +1352,7 @@ where
     Ok(())
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn insert_planned_inlined_batches_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -1419,19 +1420,90 @@ pub(crate) struct PlannedSchemaRow {
     schema_uuid: String,
     new_snapshot: i64,
     schema_name: String,
+    path: String,
+    parent_schema_id: Option<SchemaId>,
 }
 
 fn planned_schema_row(
     schema_id: i64,
     new_snapshot: i64,
     create: &CreateSchemaCommit,
+    parent: Option<&SchemaEntry>,
 ) -> PlannedSchemaRow {
+    let schema_uuid = crate::deterministic_catalog_uuid(schema_id);
+    // Sibling names repeat across parents, so a nested schema's directory is
+    // named by its UUID.
+    let path = match parent {
+        Some(_) => format!("{schema_uuid}/"),
+        None => format!("{}/", create.schema_name),
+    };
     PlannedSchemaRow {
         schema_id,
-        schema_uuid: crate::deterministic_catalog_uuid(schema_id),
+        schema_uuid,
         new_snapshot,
         schema_name: create.schema_name.clone(),
+        path,
+        parent_schema_id: parent.map(|parent| parent.schema_id),
     }
+}
+
+/// The name a new schema is addressed by: its own name after its parent's.
+fn new_schema_qualified_name(create: &CreateSchemaCommit, parent: Option<&SchemaEntry>) -> String {
+    match parent {
+        Some(parent) => format!("{}.{}", parent.schema_name, create.schema_name),
+        None => create.schema_name.clone(),
+    }
+}
+
+/// The change entry for creating a schema nested in `parent`.
+fn nested_schema_created_change(create: &CreateSchemaCommit, parent: &SchemaEntry) -> String {
+    format!(
+        "created_schema:{}.{}",
+        quoted_schema_path(parent),
+        crate::ducklake_quote_identifier(&create.schema_name)
+    )
+}
+
+fn quoted_schema_path(schema: &SchemaEntry) -> String {
+    schema
+        .schema_path
+        .iter()
+        .map(|name| crate::ducklake_quote_identifier(name))
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+/// Names a nested schema by its path in a `created_*` change entry.
+///
+/// The entry is planned from the dotted name the schema was addressed by,
+/// while DuckLake records one quoted identifier per path element.
+fn qualify_nested_schema_change(
+    changes_made: &mut String,
+    requested_schema: &str,
+    schema: &SchemaEntry,
+) {
+    if schema.schema_path.len() < 2 {
+        return;
+    }
+    let planned = format!(":{}.", crate::ducklake_quote_identifier(requested_schema));
+    let nested = format!(":{}.", quoted_schema_path(schema));
+    *changes_made = changes_made.replacen(&planned, &nested, 1);
+}
+
+/// `root` and every schema nested in it, outermost first.
+fn schema_subtree_ids(root: SchemaId, visible: &[SchemaEntry]) -> Vec<SchemaId> {
+    let mut subtree = vec![root];
+    let mut next = 0;
+    while next < subtree.len() {
+        let parent = subtree[next];
+        next += 1;
+        for schema in visible {
+            if schema.parent_schema_id == Some(parent) && !subtree.contains(&schema.schema_id) {
+                subtree.push(schema.schema_id);
+            }
+        }
+    }
+    subtree
 }
 
 #[derive(Debug, Clone)]
@@ -1458,7 +1530,7 @@ fn planned_view_row<'a>(
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn apply_create_schema_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -1479,7 +1551,7 @@ where
     ops.insert_schema(tx, schema).await
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn apply_create_view_sync<'tx, O>(ops: &O, tx: &O::Tx<'tx>, view: &PlannedViewRow<'_>) -> Result<()>
 where
     O: SyncCatalogObjectCommitOps,
@@ -1563,7 +1635,7 @@ fn planned_renamed_table_row(
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn insert_planned_table_row_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -1584,7 +1656,7 @@ where
     )
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn insert_planned_table_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -1645,7 +1717,7 @@ where
     .await
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn apply_create_table_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -1670,7 +1742,7 @@ where
     insert_planned_table_async(ops, tx, table).await
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn apply_drop_table_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -1699,7 +1771,7 @@ where
     ops.close_table_contents(tx, table_id, new_snapshot).await
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn apply_rename_table_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -1742,7 +1814,7 @@ fn ensure_closed_table_for_rename(table_id: TableId, closed: usize) -> Result<()
     Ok(())
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn apply_drop_view_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -1752,6 +1824,12 @@ fn apply_drop_view_sync<'tx, O>(
 where
     O: SyncCatalogObjectCommitOps,
 {
+    if ops.table_exists(tx, "ducklake_view_column_tag")? {
+        ops.catalog_object_execute(
+            tx,
+            &crate::catalog_queries::close_view_column_tags(view_id, new_snapshot),
+        )?;
+    }
     ops.close_view(tx, view_id, new_snapshot)
 }
 
@@ -1766,13 +1844,21 @@ where
     O: AsyncCatalogObjectCommitOps<Tx> + Sync,
     Tx: Sync + ?Sized,
 {
+    if ops.table_exists(tx, "ducklake_view_column_tag").await? {
+        ops.catalog_object_execute(
+            tx,
+            &crate::catalog_queries::close_view_column_tags(view_id, new_snapshot),
+        )
+        .await?;
+    }
     ops.close_view(tx, view_id, new_snapshot).await
 }
 
 #[derive(Debug, Clone)]
 struct PlannedDropSchema {
     plan: crate::CatalogObjectMutationPlan,
-    schema_id: SchemaId,
+    /// The dropped schema followed by the schemas nested in it.
+    schema_ids: Vec<SchemaId>,
     snapshot: SnapshotId,
     table_ids: Vec<i64>,
     close_views: bool,
@@ -1781,24 +1867,43 @@ struct PlannedDropSchema {
 fn planned_drop_schema(
     drop: &DropSchemaCommit,
     ids: CommitSnapshotIds,
-    schema_id: SchemaId,
+    schema_ids: Vec<SchemaId>,
     snapshot: SnapshotId,
     table_ids: Vec<i64>,
     view_ids: &[i64],
     close_views: bool,
 ) -> Result<PlannedDropSchema> {
-    let plan =
+    let schema_id = schema_ids[0];
+    if !drop.cascade && schema_ids.len() > 1 {
+        return Err(StorageError::Backend(format!(
+            "DuckLake schema {} is not empty",
+            drop.schema_name
+        )));
+    }
+    let mut plan =
         plan_drop_schema_catalog_mutation(drop, catalog_ids(ids), schema_id, &table_ids, view_ids)?;
+    if schema_ids.len() > 1 {
+        let dropped_schemas = schema_ids
+            .iter()
+            .map(|schema_id| format!("dropped_schema:{}", schema_id.0))
+            .collect::<Vec<_>>()
+            .join(",");
+        plan.changes_made = plan.changes_made.replacen(
+            &format!("dropped_schema:{}", schema_id.0),
+            &dropped_schemas,
+            1,
+        );
+    }
     Ok(PlannedDropSchema {
         plan,
-        schema_id,
+        schema_ids,
         snapshot,
         table_ids,
         close_views,
     })
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn apply_planned_drop_schema_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -1807,20 +1912,17 @@ fn apply_planned_drop_schema_sync<'tx, O>(
 where
     O: SyncCatalogObjectCommitOps,
 {
-    ops.close_schema(tx, planned.schema_id, planned.plan.new_snapshot)?;
-    ops.close_tables_for_schema(
-        tx,
-        planned.schema_id,
-        planned.snapshot,
-        planned.plan.new_snapshot,
-    )?;
-    if planned.close_views {
-        ops.close_views_for_schema(
-            tx,
-            planned.schema_id,
-            planned.snapshot,
-            planned.plan.new_snapshot,
-        )?;
+    for schema_id in &planned.schema_ids {
+        ops.close_schema(tx, *schema_id, planned.plan.new_snapshot)?;
+        ops.close_tables_for_schema(tx, *schema_id, planned.snapshot, planned.plan.new_snapshot)?;
+        if planned.close_views {
+            ops.close_views_for_schema(
+                tx,
+                *schema_id,
+                planned.snapshot,
+                planned.plan.new_snapshot,
+            )?;
+        }
     }
     for table_id in &planned.table_ids {
         ops.close_table_contents(tx, TableId(*table_id), planned.plan.new_snapshot)?;
@@ -1838,23 +1940,15 @@ where
     O: AsyncCatalogObjectCommitOps<Tx> + Sync,
     Tx: Sync + ?Sized,
 {
-    ops.close_schema(tx, planned.schema_id, planned.plan.new_snapshot)
-        .await?;
-    ops.close_tables_for_schema(
-        tx,
-        planned.schema_id,
-        planned.snapshot,
-        planned.plan.new_snapshot,
-    )
-    .await?;
-    if planned.close_views {
-        ops.close_views_for_schema(
-            tx,
-            planned.schema_id,
-            planned.snapshot,
-            planned.plan.new_snapshot,
-        )
-        .await?;
+    for schema_id in &planned.schema_ids {
+        ops.close_schema(tx, *schema_id, planned.plan.new_snapshot)
+            .await?;
+        ops.close_tables_for_schema(tx, *schema_id, planned.snapshot, planned.plan.new_snapshot)
+            .await?;
+        if planned.close_views {
+            ops.close_views_for_schema(tx, *schema_id, planned.snapshot, planned.plan.new_snapshot)
+                .await?;
+        }
     }
     for table_id in &planned.table_ids {
         ops.close_table_contents(tx, TableId(*table_id), planned.plan.new_snapshot)
@@ -1916,7 +2010,7 @@ fn table_column_stats_upsert_query(
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn replace_overwritten_delete_file_sync<
     CleanupRow,
     CloseActive,
@@ -1962,7 +2056,7 @@ where
     schedule_cleanup(cleanup_row)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) trait SyncCommitOps {
     type Tx<'tx>;
 
@@ -1988,7 +2082,7 @@ pub(crate) trait SyncCommitOps {
     ) -> Result<()>;
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) trait SyncTableDataCommitOps: SyncCommitOps {
     fn table_data_execute(
         &self,
@@ -2237,7 +2331,7 @@ fn planned_maintenance_cleanup(
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn apply_maintenance_cleanup_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -2326,7 +2420,7 @@ fn planned_maintenance_finish<'a>(
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn apply_maintenance_output_files_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -2367,7 +2461,7 @@ where
     .await
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn apply_maintenance_table_stats_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -2431,7 +2525,7 @@ fn planned_rewrite_close(
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn apply_rewrite_close_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -2476,7 +2570,7 @@ where
     Ok(())
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) trait SyncMaintenanceCommitOps: SyncTableDataCommitOps {
     fn maintenance_execute(
         &self,
@@ -2632,7 +2726,7 @@ pub(crate) trait SyncMaintenanceCommitOps: SyncTableDataCommitOps {
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) trait SyncCatalogObjectCommitOps: SyncCommitOps {
     fn catalog_object_uuid_style(&self) -> crate::catalog_queries::UuidParamStyle;
 
@@ -2681,18 +2775,9 @@ pub(crate) trait SyncCatalogObjectCommitOps: SyncCommitOps {
         schema_name: &str,
         snapshot: SnapshotId,
     ) -> Result<Option<SchemaEntry>> {
-        let exact = self.catalog_object_query_schemas(
-            tx,
-            &crate::catalog_queries::visible_schema_exact(schema_name, snapshot),
-        )?;
-        if !exact.is_empty() {
-            return crate::catalog_queries::resolve_visible_schema(schema_name, exact, Vec::new());
-        }
-        let case_matches = self.catalog_object_query_schemas(
-            tx,
-            &crate::catalog_queries::visible_schema_case(schema_name, snapshot),
-        )?;
-        crate::catalog_queries::resolve_visible_schema(schema_name, Vec::new(), case_matches)
+        let visible = self
+            .catalog_object_query_schemas(tx, &crate::catalog_queries::visible_schemas(snapshot))?;
+        crate::catalog_queries::resolve_visible_schema(schema_name, visible)
     }
 
     fn visible_table(
@@ -2796,6 +2881,8 @@ pub(crate) trait SyncCatalogObjectCommitOps: SyncCommitOps {
                 schema.schema_uuid.clone(),
                 schema.new_snapshot,
                 &schema.schema_name,
+                &schema.path,
+                schema.parent_schema_id,
                 self.catalog_object_uuid_style(),
             ),
         )?;
@@ -2894,6 +2981,16 @@ pub(crate) trait SyncCatalogObjectCommitOps: SyncCommitOps {
         snapshot: SnapshotId,
         new_snapshot: i64,
     ) -> Result<()> {
+        if self.table_exists(tx, "ducklake_view_column_tag")? {
+            self.catalog_object_execute(
+                tx,
+                &crate::catalog_queries::close_view_column_tags_for_schema(
+                    schema_id,
+                    snapshot,
+                    new_snapshot,
+                ),
+            )?;
+        }
         self.catalog_object_execute(
             tx,
             &crate::catalog_queries::close_views_for_schema(schema_id, snapshot, new_snapshot),
@@ -2937,7 +3034,7 @@ pub(crate) trait SyncCatalogObjectCommitOps: SyncCommitOps {
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) trait SyncCreateTableWithFilesCommitOps:
     SyncCatalogObjectCommitOps + SyncTableDataCommitOps
 {
@@ -2960,7 +3057,7 @@ pub(crate) trait SyncCreateTableWithFilesCommitOps:
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) trait SyncPartitioningCommitOps: SyncCommitOps {
     fn partitioning_execute(
         &self,
@@ -3071,7 +3168,7 @@ pub(crate) trait SyncPartitioningCommitOps: SyncCommitOps {
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) trait SyncSortedByCommitOps: SyncCommitOps {
     fn sorted_by_execute(
         &self,
@@ -3183,7 +3280,7 @@ pub(crate) trait SyncSortedByCommitOps: SyncCommitOps {
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) trait SyncColumnEvolutionCommitOps: SyncCommitOps {
     fn column_execute(
         &self,
@@ -3889,22 +3986,10 @@ pub(crate) trait AsyncCatalogObjectCommitOps<Tx: Sync + ?Sized>: AsyncCommitOps<
         schema_name: &str,
         snapshot: SnapshotId,
     ) -> Result<Option<SchemaEntry>> {
-        let exact = self
-            .catalog_object_query_schemas(
-                tx,
-                &crate::catalog_queries::visible_schema_exact(schema_name, snapshot),
-            )
+        let visible = self
+            .catalog_object_query_schemas(tx, &crate::catalog_queries::visible_schemas(snapshot))
             .await?;
-        if !exact.is_empty() {
-            return crate::catalog_queries::resolve_visible_schema(schema_name, exact, Vec::new());
-        }
-        let case_matches = self
-            .catalog_object_query_schemas(
-                tx,
-                &crate::catalog_queries::visible_schema_case(schema_name, snapshot),
-            )
-            .await?;
-        crate::catalog_queries::resolve_visible_schema(schema_name, Vec::new(), case_matches)
+        crate::catalog_queries::resolve_visible_schema(schema_name, visible)
     }
 
     async fn visible_table(
@@ -4018,6 +4103,8 @@ pub(crate) trait AsyncCatalogObjectCommitOps<Tx: Sync + ?Sized>: AsyncCommitOps<
                 schema.schema_uuid.clone(),
                 schema.new_snapshot,
                 &schema.schema_name,
+                &schema.path,
+                schema.parent_schema_id,
                 self.catalog_object_uuid_style(),
             ),
         )
@@ -4117,6 +4204,17 @@ pub(crate) trait AsyncCatalogObjectCommitOps<Tx: Sync + ?Sized>: AsyncCommitOps<
         snapshot: SnapshotId,
         new_snapshot: i64,
     ) -> Result<()> {
+        if self.table_exists(tx, "ducklake_view_column_tag").await? {
+            self.catalog_object_execute(
+                tx,
+                &crate::catalog_queries::close_view_column_tags_for_schema(
+                    schema_id,
+                    snapshot,
+                    new_snapshot,
+                ),
+            )
+            .await?;
+        }
         self.catalog_object_execute(
             tx,
             &crate::catalog_queries::close_views_for_schema(schema_id, snapshot, new_snapshot),
@@ -4705,7 +4803,7 @@ pub(crate) trait AsyncColumnEvolutionCommitOps<Tx: Sync + ?Sized>:
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn commit_append_files_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -4751,7 +4849,7 @@ where
     Ok(snapshot_id)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn commit_append_inlined_data_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -4805,7 +4903,7 @@ where
     Ok(snapshot_id)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn commit_delete_files_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -4832,7 +4930,7 @@ where
     Ok(snapshot_id)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn commit_table_changes_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -4936,7 +5034,7 @@ where
     Ok(snapshot_id)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn commit_truncate_table_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -4963,7 +5061,7 @@ where
     Ok(snapshot_id)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn commit_merge_adjacent_compaction_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -5006,7 +5104,7 @@ where
     )
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn commit_rewrite_data_files_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -5042,7 +5140,7 @@ where
     finish_maintenance_commit_sync(ops, tx, rewrite.table_id, &rewrite.rewritten_files, plan)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn finish_maintenance_commit_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -5061,7 +5159,7 @@ where
     Ok(snapshot_id)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn commit_create_schema_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -5073,18 +5171,29 @@ where
     require_catalog_table_exists("ducklake_schema", ops.table_exists(tx, "ducklake_schema")?)?;
     let ids = ops.latest_snapshot_ids(tx)?;
     let snapshot = SnapshotId(ids.snapshot_id);
+    let parent = match create.parent_schema.as_deref() {
+        Some(parent) => Some(require_schema(
+            ops.visible_schema(tx, parent, snapshot)?,
+            parent,
+        )?),
+        None => None,
+    };
+    let qualified_name = new_schema_qualified_name(create, parent.as_ref());
     ensure_schema_absent(
-        &create.schema_name,
-        ops.visible_schema(tx, &create.schema_name, snapshot)?,
+        &qualified_name,
+        ops.visible_schema(tx, &qualified_name, snapshot)?,
     )?;
-    let plan = plan_create_schema_catalog_mutation(create, catalog_ids(ids))?;
+    let mut plan = plan_create_schema_catalog_mutation(create, catalog_ids(ids))?;
+    if let Some(parent) = &parent {
+        plan.changes_made = nested_schema_created_change(create, parent);
+    }
     let schema_id = require_allocated_catalog_id(&plan, "CREATE SCHEMA", "schema")?;
-    let schema = planned_schema_row(schema_id, plan.new_snapshot, create);
+    let schema = planned_schema_row(schema_id, plan.new_snapshot, create, parent.as_ref());
     apply_create_schema_sync(ops, tx, &schema)?;
     finish_catalog_object_mutation_sync(ops, tx, &plan)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn commit_create_table_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -5102,14 +5211,15 @@ where
         &create.table_name,
         snapshot,
     )?;
-    let plan = plan_create_table_catalog_mutation(create, catalog_ids(ids))?;
+    let mut plan = plan_create_table_catalog_mutation(create, catalog_ids(ids))?;
+    qualify_nested_schema_change(&mut plan.changes_made, &create.schema_name, &schema);
     let table_id = require_allocated_catalog_id(&plan, "CREATE TABLE", "table")?;
     let table = planned_table_insert(table_id, plan.new_snapshot, schema.schema_id, create);
     apply_create_table_sync(ops, tx, &table)?;
     finish_catalog_object_mutation_sync(ops, tx, &plan)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn commit_create_table_with_files_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -5133,8 +5243,13 @@ where
         "CREATE TABLE AS",
         append_files_have_partition_values(&create.files),
     )?;
-    let plan =
+    let mut plan =
         plan_create_table_with_files_commit(create, catalog_ids(ids), metadata_tables.table_stats)?;
+    qualify_nested_schema_change(
+        &mut plan.catalog.changes_made,
+        &create.create.schema_name,
+        &schema,
+    );
     let table = planned_table_insert(
         create.table_id.0,
         plan.catalog.new_snapshot,
@@ -5166,7 +5281,7 @@ where
     Ok(snapshot_id)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn commit_create_table_with_inlined_data_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -5184,11 +5299,16 @@ where
         &create.create.table_name,
         snapshot,
     )?;
-    let plan = plan_create_table_with_inlined_data_commit(
+    let mut plan = plan_create_table_with_inlined_data_commit(
         create,
         catalog_ids(ids),
         ops.table_exists(tx, "ducklake_inlined_data_tables")?,
     )?;
+    qualify_nested_schema_change(
+        &mut plan.catalog.changes_made,
+        &create.create.schema_name,
+        &schema_entry,
+    );
     let table_schema = create_table_schema_from_commit(
         create.table_id,
         plan.catalog.new_snapshot,
@@ -5239,7 +5359,7 @@ where
     Ok(snapshot_id)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn commit_create_view_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -5257,14 +5377,15 @@ where
         &create.view_name,
         snapshot,
     )?;
-    let plan = plan_create_view_catalog_mutation(create, catalog_ids(ids))?;
+    let mut plan = plan_create_view_catalog_mutation(create, catalog_ids(ids))?;
+    qualify_nested_schema_change(&mut plan.changes_made, &create.schema_name, &schema);
     let view_id = require_allocated_catalog_id(&plan, "CREATE VIEW", "view")?;
     let view = planned_view_row(view_id, plan.new_snapshot, schema.schema_id, create);
     apply_create_view_sync(ops, tx, &view)?;
     finish_catalog_object_mutation_sync(ops, tx, &plan)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn commit_drop_table_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -5281,7 +5402,7 @@ where
     finish_catalog_object_mutation_sync(ops, tx, &plan)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn commit_rename_table_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -5293,8 +5414,13 @@ where
     let ids = ops.latest_snapshot_ids(tx)?;
     let snapshot = SnapshotId(ids.snapshot_id);
     let facts = rename_table_facts_sync(ops, tx, rename, snapshot)?;
-    let plan =
+    let mut plan =
         plan_rename_table_catalog_mutation(rename, catalog_ids(ids), &facts.target_schema_name)?;
+    qualify_nested_schema_change(
+        &mut plan.changes_made,
+        &facts.target_schema_name,
+        &facts.target_schema,
+    );
     let renamed_table = planned_renamed_table_row(
         &facts.data_path,
         &facts.source_schema,
@@ -5313,7 +5439,7 @@ where
     finish_catalog_object_mutation_sync(ops, tx, &plan)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn commit_drop_view_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -5330,7 +5456,7 @@ where
     finish_catalog_object_mutation_sync(ops, tx, &plan)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn commit_drop_schema_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -5345,13 +5471,21 @@ where
         ops.visible_schema(tx, &drop.schema_name, snapshot)?,
         &drop.schema_name,
     )?;
-    let table_ids = ops.visible_table_ids_for_schema(tx, schema.schema_id, snapshot)?;
-    let view_ids = ops.visible_view_ids_for_schema(tx, schema.schema_id, snapshot)?;
+    let schema_ids = schema_subtree_ids(
+        schema.schema_id,
+        &ops.catalog_object_query_schemas(tx, &crate::catalog_queries::visible_schemas(snapshot))?,
+    );
+    let mut table_ids = Vec::new();
+    let mut view_ids = Vec::new();
+    for schema_id in &schema_ids {
+        table_ids.extend(ops.visible_table_ids_for_schema(tx, *schema_id, snapshot)?);
+        view_ids.extend(ops.visible_view_ids_for_schema(tx, *schema_id, snapshot)?);
+    }
     let close_views = ops.table_exists(tx, "ducklake_view")?;
     let planned = planned_drop_schema(
         drop,
         ids,
-        schema.schema_id,
+        schema_ids,
         snapshot,
         table_ids,
         &view_ids,
@@ -5361,7 +5495,7 @@ where
     finish_catalog_object_mutation_sync(ops, tx, &planned.plan)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn finish_catalog_object_mutation_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -5454,7 +5588,7 @@ fn table_data_metadata_tables_for_operation(
     ))
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn table_data_metadata_tables_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -5538,7 +5672,7 @@ fn require_partition_metadata_tables(
     Ok(())
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn require_partition_metadata_tables_sync<'tx, O>(ops: &O, tx: &O::Tx<'tx>) -> Result<()>
 where
     O: SyncPartitioningCommitOps,
@@ -5573,7 +5707,7 @@ fn require_sort_metadata_tables(
     Ok(())
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn require_sort_metadata_tables_sync<'tx, O>(ops: &O, tx: &O::Tx<'tx>) -> Result<()>
 where
     O: SyncSortedByCommitOps,
@@ -5596,7 +5730,7 @@ where
     )
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn partitioning_table_facts_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -5650,7 +5784,7 @@ where
     Ok(facts)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn sorted_by_active_specs_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -5681,7 +5815,7 @@ where
         .await
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn drop_column_facts_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -5744,7 +5878,7 @@ where
     })
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn apply_drop_column_subtree_close_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -5789,7 +5923,7 @@ where
     finish_column_metadata_mutation_async(ops, tx, plan).await
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn add_columns_plan_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -5801,9 +5935,18 @@ where
     O: SyncColumnEvolutionCommitOps,
 {
     let active_rows = ops.active_column_refs(tx, add.table_id, snapshot)?;
+    let file_column_stats = ops.table_exists(tx, "ducklake_file_column_stats")?;
+    let max_column_id = ops
+        .column_query_active_refs(
+            tx,
+            &crate::catalog_queries::max_column_id_ref(add.table_id, file_column_stats),
+        )?
+        .first()
+        .map_or(0, |(column_id, _, _)| column_id.0);
     plan_add_columns_commit(
         add,
         catalog_ids(ids),
+        max_column_id,
         ops.table_id_exists(tx, add.table_id, snapshot)?,
         &active_rows,
         ops.table_exists(tx, "ducklake_table_column_stats")?,
@@ -5823,16 +5966,26 @@ where
     Tx: Sync + ?Sized,
 {
     let active_rows = ops.active_column_refs(tx, add.table_id, snapshot).await?;
+    let file_column_stats = ops.table_exists(tx, "ducklake_file_column_stats").await?;
+    let max_column_id = ops
+        .column_query_active_refs(
+            tx,
+            &crate::catalog_queries::max_column_id_ref(add.table_id, file_column_stats),
+        )
+        .await?
+        .first()
+        .map_or(0, |(column_id, _, _)| column_id.0);
     plan_add_columns_commit(
         add,
         catalog_ids(ids),
+        max_column_id,
         ops.table_id_exists(tx, add.table_id, snapshot).await?,
         &active_rows,
         ops.table_exists(tx, "ducklake_table_column_stats").await?,
     )
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn rename_column_plan_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -5916,7 +6069,7 @@ where
     start.finish(conflict, next_catalog_id)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn column_type_tree_change_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -5951,7 +6104,7 @@ where
     plan_column_type_tree_mutation(change.clone(), catalog_ids(ids), root, &active_columns)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn column_nullability_replacement_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -5993,7 +6146,7 @@ where
     Ok(plan.replacement)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn column_default_replacement_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -6026,7 +6179,7 @@ where
     plan_column_default_mutation(change.clone(), catalog_ids(ids), column)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn column_type_change_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -6095,7 +6248,7 @@ fn ensure_rename_target_available_from_rows(
     Ok(())
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn ensure_table_or_view_absent_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -6116,7 +6269,7 @@ where
     ensure_table_or_view_absent_from_rows(tables, views, schema_name, object_name)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn ensure_rename_target_available_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -6140,7 +6293,7 @@ where
     )
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn create_object_target_schema_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -6191,7 +6344,7 @@ where
     Ok(schema)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn drop_table_target_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -6235,7 +6388,7 @@ where
     )
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn drop_view_target_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -6288,7 +6441,7 @@ struct RenameTableFacts {
     target_schema_name: String,
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn rename_table_facts_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -6397,7 +6550,7 @@ where
     })
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn commit_column_nullability_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -6412,7 +6565,7 @@ where
     commit_column_replacement_sync(ops, tx, &replacement, "ALTER COLUMN")
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn commit_column_default_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -6427,7 +6580,7 @@ where
     commit_column_replacement_sync(ops, tx, &plan, "ALTER COLUMN DEFAULT")
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn commit_column_type_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -6446,7 +6599,7 @@ where
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn commit_column_type_tree_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -6476,7 +6629,7 @@ where
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn commit_rename_column_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -6491,7 +6644,7 @@ where
     commit_column_replacement_sync(ops, tx, &plan, "RENAME COLUMN")
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn commit_drop_column_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -6508,7 +6661,7 @@ where
     apply_drop_column_subtree_close_sync(ops, tx, &plan.metadata, &close)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn commit_add_columns_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -6524,7 +6677,7 @@ where
     finish_snapshot_commit_sync(ops, tx, metadata_snapshot_commit(&plan))
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn commit_partitioning_batch_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -6545,7 +6698,7 @@ where
     finish_snapshot_commit_sync(ops, tx, partitioning_snapshot_commit(&plan))
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn commit_sorted_by_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -6576,7 +6729,7 @@ where
     finish_snapshot_commit_sync(ops, tx, metadata_snapshot_commit(metadata))
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn commit_column_replacement_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -6595,7 +6748,7 @@ where
     finish_column_metadata_mutation_sync(ops, tx, metadata)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn finish_column_metadata_mutation_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -6607,7 +6760,7 @@ where
     finish_snapshot_commit_sync(ops, tx, metadata_snapshot_commit(metadata))
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn apply_column_type_tree_change_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -6628,7 +6781,7 @@ where
     Ok(())
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn apply_add_columns_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -6768,7 +6921,7 @@ fn planned_partition_column_inserts(
         .collect()
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn apply_planned_partition_metadata_changes_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -6917,7 +7070,7 @@ fn planned_sort_expression_inserts(
         .collect()
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn apply_planned_sort_metadata_change_sync<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,
@@ -6994,14 +7147,24 @@ where
     )?;
     let ids = ops.latest_snapshot_ids(tx).await?;
     let snapshot = SnapshotId(ids.snapshot_id);
+    let parent = match create.parent_schema.as_deref() {
+        Some(parent) => Some(require_schema(
+            ops.visible_schema(tx, parent, snapshot).await?,
+            parent,
+        )?),
+        None => None,
+    };
+    let qualified_name = new_schema_qualified_name(create, parent.as_ref());
     ensure_schema_absent(
-        &create.schema_name,
-        ops.visible_schema(tx, &create.schema_name, snapshot)
-            .await?,
+        &qualified_name,
+        ops.visible_schema(tx, &qualified_name, snapshot).await?,
     )?;
-    let plan = plan_create_schema_catalog_mutation(create, catalog_ids(ids))?;
+    let mut plan = plan_create_schema_catalog_mutation(create, catalog_ids(ids))?;
+    if let Some(parent) = &parent {
+        plan.changes_made = nested_schema_created_change(create, parent);
+    }
     let schema_id = require_allocated_catalog_id(&plan, "CREATE SCHEMA", "schema")?;
-    let schema = planned_schema_row(schema_id, plan.new_snapshot, create);
+    let schema = planned_schema_row(schema_id, plan.new_snapshot, create, parent.as_ref());
     apply_create_schema_async(ops, tx, &schema).await?;
     finish_catalog_object_mutation_async(ops, tx, &plan).await
 }
@@ -7026,7 +7189,8 @@ where
         snapshot,
     )
     .await?;
-    let plan = plan_create_table_catalog_mutation(create, catalog_ids(ids))?;
+    let mut plan = plan_create_table_catalog_mutation(create, catalog_ids(ids))?;
+    qualify_nested_schema_change(&mut plan.changes_made, &create.schema_name, &schema);
     let table_id = require_allocated_catalog_id(&plan, "CREATE TABLE", "table")?;
     let table = planned_table_insert(table_id, plan.new_snapshot, schema.schema_id, create);
     apply_create_table_async(ops, tx, &table).await?;
@@ -7060,8 +7224,13 @@ where
         append_files_have_partition_values(&create.files),
     )
     .await?;
-    let plan =
+    let mut plan =
         plan_create_table_with_files_commit(create, catalog_ids(ids), metadata_tables.table_stats)?;
+    qualify_nested_schema_change(
+        &mut plan.catalog.changes_made,
+        &create.create.schema_name,
+        &schema,
+    );
     let table = planned_table_insert(
         create.table_id.0,
         plan.catalog.new_snapshot,
@@ -7115,11 +7284,16 @@ where
         snapshot,
     )
     .await?;
-    let plan = plan_create_table_with_inlined_data_commit(
+    let mut plan = plan_create_table_with_inlined_data_commit(
         create,
         catalog_ids(ids),
         ops.table_exists(tx, "ducklake_inlined_data_tables").await?,
     )?;
+    qualify_nested_schema_change(
+        &mut plan.catalog.changes_made,
+        &create.create.schema_name,
+        &schema_entry,
+    );
     let table_schema = create_table_schema_from_commit(
         create.table_id,
         plan.catalog.new_snapshot,
@@ -7192,7 +7366,8 @@ where
         snapshot,
     )
     .await?;
-    let plan = plan_create_view_catalog_mutation(create, catalog_ids(ids))?;
+    let mut plan = plan_create_view_catalog_mutation(create, catalog_ids(ids))?;
+    qualify_nested_schema_change(&mut plan.changes_made, &create.schema_name, &schema);
     let view_id = require_allocated_catalog_id(&plan, "CREATE VIEW", "view")?;
     let view = planned_view_row(view_id, plan.new_snapshot, schema.schema_id, create);
     apply_create_view_async(ops, tx, &view).await?;
@@ -7230,8 +7405,13 @@ where
     let ids = ops.latest_snapshot_ids(tx).await?;
     let snapshot = SnapshotId(ids.snapshot_id);
     let facts = rename_table_facts_async(ops, tx, rename, snapshot).await?;
-    let plan =
+    let mut plan =
         plan_rename_table_catalog_mutation(rename, catalog_ids(ids), &facts.target_schema_name)?;
+    qualify_nested_schema_change(
+        &mut plan.changes_made,
+        &facts.target_schema_name,
+        &facts.target_schema,
+    );
     let renamed_table = planned_renamed_table_row(
         &facts.data_path,
         &facts.source_schema,
@@ -7285,17 +7465,28 @@ where
         ops.visible_schema(tx, &drop.schema_name, snapshot).await?,
         &drop.schema_name,
     )?;
-    let table_ids = ops
-        .visible_table_ids_for_schema(tx, schema.schema_id, snapshot)
-        .await?;
-    let view_ids = ops
-        .visible_view_ids_for_schema(tx, schema.schema_id, snapshot)
-        .await?;
+    let schema_ids = schema_subtree_ids(
+        schema.schema_id,
+        &ops.catalog_object_query_schemas(tx, &crate::catalog_queries::visible_schemas(snapshot))
+            .await?,
+    );
+    let mut table_ids = Vec::new();
+    let mut view_ids = Vec::new();
+    for schema_id in &schema_ids {
+        table_ids.extend(
+            ops.visible_table_ids_for_schema(tx, *schema_id, snapshot)
+                .await?,
+        );
+        view_ids.extend(
+            ops.visible_view_ids_for_schema(tx, *schema_id, snapshot)
+                .await?,
+        );
+    }
     let close_views = ops.table_exists(tx, "ducklake_view").await?;
     let planned = planned_drop_schema(
         drop,
         ids,
-        schema.schema_id,
+        schema_ids,
         snapshot,
         table_ids,
         &view_ids,
@@ -8038,7 +8229,7 @@ where
     Ok(snapshot_id)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn validate_table_change_inlined_append<O>(ops: &O, append: &InlinedDataAppend) -> Result<()>
 where
     O: SyncTableDataCommitOps,

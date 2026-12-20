@@ -15,7 +15,12 @@ yanked = "deny"
 # Only fail on unmaintained crates we depend on directly; transitive
 # unmaintained crates (e.g. `paste` via arrow/datafusion) can't be fixed here.
 unmaintained = "workspace"
-ignore = []
+ignore = [
+    # chrono is flagged unmaintained (informational, no vulnerability). Arrow and
+    # DataFusion expose chrono types in their public temporal APIs, so it cannot be
+    # replaced in this workspace until they migrate. Revisit on each upgrade.
+    { id = "RUSTSEC-2026-0543", reason = "chrono is required by arrow/datafusion public APIs" },
+]
 
 [licenses]
 version = 2

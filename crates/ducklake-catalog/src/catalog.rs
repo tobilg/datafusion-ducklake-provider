@@ -90,9 +90,71 @@ pub struct SchemaEntry {
     pub schema_id: SchemaId,
     pub schema_uuid: String,
     pub validity: Validity,
+    /// The name the schema is addressed by. For a nested schema this is the
+    /// names in `schema_path` joined with dots, such as `sales.europe`.
     pub schema_name: String,
     pub path: Option<String>,
     pub path_is_relative: bool,
+    /// The parent of a nested schema. Nested schemas need DuckLake 1.1.
+    pub parent_schema_id: Option<SchemaId>,
+    /// The schema's own name preceded by the names of its ancestors,
+    /// outermost first. A schema that is not nested has one element.
+    pub schema_path: Vec<String>,
+}
+
+impl SchemaEntry {
+    /// The schema's own name, without the names of its ancestors.
+    pub fn local_name(&self) -> &str {
+        self.schema_path
+            .last()
+            .map(String::as_str)
+            .unwrap_or(&self.schema_name)
+    }
+}
+
+/// Gives nested schemas their dotted `schema_name` and their `schema_path`.
+///
+/// Takes the schemas visible at one snapshot, each named by its own name, and
+/// returns them ordered by name. A schema whose parent is not among them is
+/// left out, together with its descendants.
+pub fn qualify_nested_schemas(schemas: Vec<SchemaEntry>) -> Vec<SchemaEntry> {
+    if schemas
+        .iter()
+        .all(|schema| schema.parent_schema_id.is_none())
+    {
+        return schemas;
+    }
+    let parents: std::collections::HashMap<SchemaId, (String, Option<SchemaId>)> = schemas
+        .iter()
+        .map(|schema| {
+            (
+                schema.schema_id,
+                (schema.local_name().to_string(), schema.parent_schema_id),
+            )
+        })
+        .collect();
+    let mut qualified: Vec<SchemaEntry> = schemas
+        .into_iter()
+        .filter_map(|mut schema| {
+            let mut path = vec![schema.local_name().to_string()];
+            let mut parent = schema.parent_schema_id;
+            while let Some(parent_id) = parent {
+                // A path longer than the schema count means a parent cycle.
+                if path.len() > parents.len() {
+                    return None;
+                }
+                let (name, grandparent) = parents.get(&parent_id)?;
+                path.push(name.clone());
+                parent = *grandparent;
+            }
+            path.reverse();
+            schema.schema_name = path.join(".");
+            schema.schema_path = path;
+            Some(schema)
+        })
+        .collect();
+    qualified.sort_by(|left, right| left.schema_name.cmp(&right.schema_name));
+    qualified
 }
 
 #[derive(Debug, Clone)]
@@ -229,6 +291,11 @@ pub struct FileColumnStats {
     pub max_value: Option<String>,
     pub contains_nan: Option<bool>,
     pub extra_stats: Option<String>,
+    /// Whether `min_value` is an actual value of the column and not a
+    /// shortened lower bound. `None` is unknown; DuckLake 1.1 catalogs only.
+    pub min_is_exact: Option<bool>,
+    /// Like `min_is_exact`, for `max_value`.
+    pub max_is_exact: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -264,6 +331,31 @@ pub struct TableColumnStats {
     pub min_value: Option<String>,
     pub max_value: Option<String>,
     pub extra_stats: Option<String>,
+    /// Exactness of a bound this commit sets. When written, a bound that
+    /// keeps its value keeps its stored exactness. DuckLake 1.1 catalogs only.
+    pub min_is_exact: Option<bool>,
+    pub max_is_exact: Option<bool>,
+}
+
+/// Whether every appended bound is known to be exact; `None` when the
+/// appended files do not record exactness.
+fn appended_bounds_exact(appended: &[&FileColumnStats], is_min: bool) -> Option<bool> {
+    let mut known = false;
+    let mut exact = true;
+    for stats in appended {
+        let (bound, is_exact) = if is_min {
+            (&stats.min_value, stats.min_is_exact)
+        } else {
+            (&stats.max_value, stats.max_is_exact)
+        };
+        if bound.is_none() {
+            continue;
+        }
+        // One bound of unknown exactness makes the merged bound unknown.
+        exact &= is_exact?;
+        known = true;
+    }
+    known.then_some(exact)
 }
 
 pub fn merge_table_column_stats_for_append(
@@ -274,6 +366,46 @@ pub fn merge_table_column_stats_for_append(
     appended: &[&FileColumnStats],
     appended_variant: &[&FileVariantStats],
     appended_file_count: usize,
+) -> TableColumnStats {
+    merge_table_column_stats_with_live_values(
+        existing,
+        table_id,
+        column_id,
+        column_type,
+        appended,
+        appended_variant,
+        appended_file_count,
+        false,
+    )
+}
+
+/// Whether the committed stats of a column cannot tell a column whose
+/// values are all NULL from one whose bounds were dropped, as DuckDB drops
+/// a bound that contains a NUL byte: the row records no bound and no extra
+/// stats, and does not rule out NULL values. The live data of the table
+/// tells them apart.
+pub fn table_column_bounds_ambiguous(existing: &TableColumnStats) -> bool {
+    existing.min_value.is_none()
+        && existing.max_value.is_none()
+        && existing.extra_stats.is_none()
+        && existing.contains_null != Some(false)
+}
+
+/// Like [`merge_table_column_stats_for_append`], given whether the live
+/// data of the table holds a non-NULL value of the column, which decides
+/// columns whose committed bounds are ambiguous
+/// ([`table_column_bounds_ambiguous`]): their bounds are unknown when it
+/// does, and all values so far were NULL when it does not.
+#[allow(clippy::too_many_arguments)]
+pub fn merge_table_column_stats_with_live_values(
+    existing: Option<&TableColumnStats>,
+    table_id: TableId,
+    column_id: ColumnId,
+    column_type: &crate::DuckLakeType,
+    appended: &[&FileColumnStats],
+    appended_variant: &[&FileVariantStats],
+    appended_file_count: usize,
+    existing_holds_values: bool,
 ) -> TableColumnStats {
     let contains_null = merge_maybe_true_values(
         existing.and_then(|stats| stats.contains_null),
@@ -289,14 +421,14 @@ pub fn merge_table_column_stats_for_append(
     );
     let min_value = merge_table_column_bound(
         existing.and_then(|stats| stats.min_value.as_deref()),
-        existing_bound_unknown(existing, true),
+        existing_bound_unknown(existing, true, existing_holds_values),
         appended,
         column_type,
         true,
     );
     let max_value = merge_table_column_bound(
         existing.and_then(|stats| stats.max_value.as_deref()),
-        existing_bound_unknown(existing, false),
+        existing_bound_unknown(existing, false, existing_holds_values),
         appended,
         column_type,
         false,
@@ -316,10 +448,20 @@ pub fn merge_table_column_stats_for_append(
             appended_variant,
             appended_file_count,
         ),
+        min_is_exact: appended_bounds_exact(appended, true),
+        max_is_exact: appended_bounds_exact(appended, false),
     }
 }
 
-fn existing_bound_unknown(existing: Option<&TableColumnStats>, is_min: bool) -> bool {
+/// Whether the committed bound of a column is unknown, as DuckDB decides:
+/// a missing bound is unknown when the other bound or extra stats are
+/// recorded, and a column with neither is unknown unless its values were
+/// all NULL so far.
+fn existing_bound_unknown(
+    existing: Option<&TableColumnStats>,
+    is_min: bool,
+    existing_holds_values: bool,
+) -> bool {
     let Some(stats) = existing else {
         return false;
     };
@@ -328,7 +470,13 @@ fn existing_bound_unknown(existing: Option<&TableColumnStats>, is_min: bool) -> 
     } else {
         stats.max_value.is_none()
     };
-    missing_bound && stats.contains_null != Some(true)
+    if !missing_bound {
+        return false;
+    }
+    if !table_column_bounds_ambiguous(stats) {
+        return true;
+    }
+    existing_holds_values
 }
 
 fn merge_table_column_extra_stats(
@@ -682,7 +830,12 @@ fn merge_variant_table_extra_stats_entry(
         }
 
         entry.null_count = add_optional_i64(entry.null_count, stats.null_count);
-        entry.num_values = add_optional_i64(entry.num_values, stats.value_count);
+        // `num_values` counts every entry at the path; a file's
+        // `value_count` counts only the non-NULL ones.
+        entry.num_values = add_optional_i64(
+            entry.num_values,
+            add_optional_i64(stats.value_count, stats.null_count),
+        );
         entry.contains_nan = merge_maybe_true(entry.contains_nan, stats.contains_nan);
         entry.column_size_bytes = entry
             .column_size_bytes
@@ -745,6 +898,32 @@ fn merge_variant_bound(
         *current = Some(next_raw.to_string());
     }
     Some(())
+}
+
+/// The `extra_stats` of a variant column in `ducklake_file_column_stats`:
+/// the stats of its shredded paths as a JSON array, as DuckDB writes them.
+pub fn variant_file_extra_stats(stats: &[FileVariantStats]) -> Option<String> {
+    if stats.is_empty() {
+        return None;
+    }
+    let values = stats
+        .iter()
+        .map(|stats| {
+            variant_table_extra_stats_to_json(&VariantTableExtraStats {
+                field_name: stats.variant_path.clone(),
+                shredded_type: stats.shredded_type.clone(),
+                null_count: stats.null_count,
+                min: stats.min_value.clone(),
+                max: stats.max_value.clone(),
+                num_values: add_optional_i64(stats.value_count, stats.null_count),
+                contains_nan: stats.contains_nan,
+                column_size_bytes: stats.column_size_bytes.unwrap_or(0),
+                any_valid: true,
+                extra_stats: stats.extra_stats.clone(),
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    serde_json::to_string(&values).ok()
 }
 
 fn variant_table_extra_stats_to_json(entry: &VariantTableExtraStats) -> Option<serde_json::Value> {
@@ -904,9 +1083,42 @@ pub enum PartitionTransform {
     Month,
     Day,
     Hour,
+    /// Whole years since 1970. The `Epoch*` transforms need DuckLake 1.1.
+    EpochYear,
+    /// Whole months since January 1970.
+    EpochMonth,
+    /// Whole days since 1970-01-01.
+    EpochDay,
+    /// Whole hours since 1970-01-01 00:00 UTC.
+    EpochHour,
 }
 
 impl PartitionTransform {
+    /// The transform's name in the catalog and in data file paths. A bucket
+    /// transform is named without its bucket count.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Identity => "identity",
+            Self::Bucket(_) => "bucket",
+            Self::Year => "year",
+            Self::Month => "month",
+            Self::Day => "day",
+            Self::Hour => "hour",
+            Self::EpochYear => "epoch_year",
+            Self::EpochMonth => "epoch_month",
+            Self::EpochDay => "epoch_day",
+            Self::EpochHour => "epoch_hour",
+        }
+    }
+
+    /// Whether this is one of the transforms counting from 1970.
+    pub fn is_epoch(&self) -> bool {
+        matches!(
+            self,
+            Self::EpochYear | Self::EpochMonth | Self::EpochDay | Self::EpochHour
+        )
+    }
+
     pub fn parse(raw: &str) -> Result<Self, crate::CatalogError> {
         let value = raw.trim();
         let lower = value.to_ascii_lowercase();
@@ -916,6 +1128,10 @@ impl PartitionTransform {
             "month" => Ok(Self::Month),
             "day" => Ok(Self::Day),
             "hour" => Ok(Self::Hour),
+            "epoch_year" => Ok(Self::EpochYear),
+            "epoch_month" => Ok(Self::EpochMonth),
+            "epoch_day" => Ok(Self::EpochDay),
+            "epoch_hour" => Ok(Self::EpochHour),
             _ if lower.starts_with("bucket(") && lower.ends_with(')') => {
                 let inner = &lower[7..lower.len() - 1];
                 let bucket_count = inner.trim().parse::<u32>().map_err(|_| {
@@ -1034,6 +1250,13 @@ pub struct CatalogMetadata {
     pub data_path: String,
     pub encrypted: bool,
     pub raw: Vec<MetadataKv>,
+}
+
+impl CatalogMetadata {
+    /// The catalog's format version, or an error if it is not supported.
+    pub fn format_version(&self) -> Result<crate::DuckLakeVersion, crate::CatalogError> {
+        crate::DuckLakeVersion::parse(&self.version)
+    }
 }
 
 #[derive(Debug, Clone)]

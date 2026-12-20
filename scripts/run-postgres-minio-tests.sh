@@ -127,6 +127,17 @@ wait_for_services() {
   return 1
 }
 
+# The compose minio-client service creates the bucket and exits.
+wait_for_bucket() {
+  local exit_code
+  docker compose -f "$COMPOSE_FILE" wait minio-client >/dev/null || return 1
+  exit_code="$(docker compose -f "$COMPOSE_FILE" ps --all --format '{{.ExitCode}}' minio-client)"
+  if [[ "$exit_code" != "0" ]]; then
+    echo "minio-client exited with status ${exit_code:-unknown} instead of creating the bucket" >&2
+    return 1
+  fi
+}
+
 postgres_ready() {
   if [[ "$USE_EXISTING_SERVICES" == "1" ]]; then
     if command -v pg_isready >/dev/null 2>&1; then
@@ -166,6 +177,7 @@ else
   SERVICES_STARTED=1
   run_step "Start Postgres/MinIO compose stack" \
     docker compose -f "$COMPOSE_FILE" up -d postgres minio minio-client
+  run_step "Create MinIO bucket" wait_for_bucket
 fi
 
 run_step "Wait for Postgres/MinIO readiness" wait_for_services
@@ -181,7 +193,7 @@ run_step "Postgres storage live suite" \
   cargo test -p ducklake-storage --features postgres
 
 run_step "Postgres provider live suite" \
-  cargo test -p datafusion-ducklake-provider --no-default-features --features postgres --test postgres_backend
+  cargo test -p datafusion-ducklake-provider --no-default-features --features postgres,variant --test postgres_backend
 
 run_step "Postgres direct upstream DuckLake sqllogictest replay" \
   env DUCKLAKE_UPSTREAM_SQLLOGIC_PROFILES=postgres-minio \

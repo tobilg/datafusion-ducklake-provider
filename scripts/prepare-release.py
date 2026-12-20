@@ -248,24 +248,38 @@ def tag_date(version: str) -> str | None:
 
 
 def update_changelog(text: str, old: str, new: str, release_date: str) -> str:
-    marker = re.compile(r"(?m)^## Unreleased[ \t]*$")
+    """Date the section that holds the notes of the new release.
+
+    The notes are under a `## Unreleased` heading, or under a heading of the
+    new version that has no date yet (`## X.Y.Z` or `## X.Y.Z - Unreleased`).
+    The heading becomes `## X.Y.Z - <date>`; no empty `## Unreleased`
+    heading is left above it.
+    """
+    escaped_new = re.escape(new)
+    marker = re.compile(
+        rf"(?m)^## (?:Unreleased|{escaped_new}(?:[ \t]+-[ \t]+Unreleased)?)[ \t]*$"
+    )
     matches = list(marker.finditer(text))
     if len(matches) != 1:
         raise ReleasePreparationError(
-            f"expected exactly one '## Unreleased' heading in {CHANGELOG}, found {len(matches)}"
+            f"expected exactly one '## Unreleased' or undated '## {new}' heading in "
+            f"{CHANGELOG}, found {len(matches)}; put the release notes under one"
         )
 
     heading = matches[0]
     next_heading = re.search(r"(?m)^## ", text[heading.end() :])
     section_end = heading.end() + next_heading.start() if next_heading else len(text)
     if not text[heading.end() : section_end].strip():
-        raise ReleasePreparationError("the Unreleased changelog section is empty")
-    if re.search(rf"(?m)^## {re.escape(new)}(?:\s+-|\s*$)", text):
-        raise ReleasePreparationError(f"CHANGELOG.md already contains a {new} section")
+        raise ReleasePreparationError(
+            f"the '{heading.group(0).strip()}' changelog section is empty"
+        )
+    dated = re.compile(rf"(?m)^## {escaped_new}[ \t]+-[ \t]+(?!Unreleased[ \t]*$)\S")
+    if dated.search(text):
+        raise ReleasePreparationError(f"CHANGELOG.md already contains a dated {new} section")
 
-    updated = text[: heading.start()] + (
-        f"## Unreleased\n\n## {new} - {release_date}"
-    ) + text[heading.end() :]
+    updated = (
+        text[: heading.start()] + f"## {new} - {release_date}" + text[heading.end() :]
+    )
 
     stale_heading = f"## {old} - Unreleased"
     if stale_heading in updated:

@@ -37,11 +37,19 @@ pub(crate) trait CatalogInitializationExecutor: Sync {
             .await?
             .into_metadata()
     }
+
+    /// Migrates a 1.0 catalog to 1.1 in one transaction and reloads it.
+    async fn migrate_metadata_to_v1_1(&self) -> Result<CatalogMetadata> {
+        self.run_initialization_request(CatalogInitializationRequest::MigrateToV1_1)
+            .await?
+            .into_metadata()
+    }
 }
 
 pub(crate) enum CatalogInitializationRequest {
     LoadExisting,
     CreateOrLoad(CatalogBootstrap),
+    MigrateToV1_1,
 }
 
 pub(crate) enum CatalogInitializationResponse {
@@ -66,17 +74,20 @@ impl CatalogInitializationResponse {
 }
 
 impl CatalogInitializationRequest {
-    pub(crate) fn execute_sync_session<S, Exists, Load, Create>(
+    #[cfg(any(feature = "sqlite", feature = "duckdb"))]
+    pub(crate) fn execute_sync_session<S, Exists, Load, Create, Migrate>(
         self,
         session: &mut S,
         exists: Exists,
         mut load: Load,
         create: Create,
+        migrate: Migrate,
     ) -> Result<CatalogInitializationResponse>
     where
         Exists: FnOnce(&mut S) -> Result<bool>,
         Load: FnMut(&mut S) -> Result<CatalogMetadata>,
         Create: FnOnce(&mut S, CatalogBootstrap) -> Result<()>,
+        Migrate: FnOnce(&mut S) -> Result<()>,
     {
         match self {
             Self::LoadExisting => {
@@ -95,6 +106,10 @@ impl CatalogInitializationRequest {
                 create(session, bootstrap)?;
                 Ok(CatalogInitializationResponse::Metadata(load(session)?))
             }
+            Self::MigrateToV1_1 => {
+                migrate(session)?;
+                Ok(CatalogInitializationResponse::Metadata(load(session)?))
+            }
         }
     }
 
@@ -106,11 +121,14 @@ impl CatalogInitializationRequest {
         LoadFuture,
         Create,
         CreateFuture,
+        Migrate,
+        MigrateFuture,
     >(
         self,
         exists: Exists,
         load: Load,
         create: Create,
+        migrate: Migrate,
     ) -> Result<CatalogInitializationResponse>
     where
         Exists: FnOnce() -> ExistsFuture,
@@ -119,6 +137,8 @@ impl CatalogInitializationRequest {
         LoadFuture: Future<Output = Result<CatalogMetadata>>,
         Create: FnOnce(CatalogBootstrap) -> CreateFuture,
         CreateFuture: Future<Output = Result<()>>,
+        Migrate: FnOnce() -> MigrateFuture,
+        MigrateFuture: Future<Output = Result<()>>,
     {
         match self {
             Self::LoadExisting => {
@@ -137,6 +157,10 @@ impl CatalogInitializationRequest {
                 create(bootstrap).await?;
                 Ok(CatalogInitializationResponse::Metadata(load().await?))
             }
+            Self::MigrateToV1_1 => {
+                migrate().await?;
+                Ok(CatalogInitializationResponse::Metadata(load().await?))
+            }
         }
     }
 }
@@ -148,7 +172,16 @@ pub(crate) async fn initialize_ducklake<E>(
 where
     E: CatalogInitializationExecutor + Sync,
 {
-    if let Some(metadata) = executor.load_existing_metadata_for_init().await? {
+    if let Some(mut metadata) = executor.load_existing_metadata_for_init().await? {
+        let action = crate::resolve_catalog_version_action(
+            executor.initialization_catalog_type(),
+            &metadata.version,
+            &options,
+        )?;
+        if let crate::CatalogVersionAction::Migrate { .. } = action {
+            // 1.0 to 1.1 is the only migration between supported versions.
+            metadata = executor.migrate_metadata_to_v1_1().await?;
+        }
         return validate_and_apply(executor, metadata, &options);
     }
 
@@ -190,6 +223,63 @@ pub(crate) fn missing_catalog_error() -> StorageError {
     )
 }
 
+/// Runs the 1.0 to 1.1 migration on a connection inside a transaction the
+/// caller owns. `query` returns the rows of a read query as text. Does nothing
+/// when a concurrent attach already migrated the catalog.
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
+pub(crate) fn migrate_to_v1_1_sync<Query, Execute>(
+    qualifier: Option<&str>,
+    mut query: Query,
+    mut execute: Execute,
+) -> Result<()>
+where
+    Query: FnMut(&str) -> Result<crate::catalog_migration::MigrationRows>,
+    Execute: FnMut(&str) -> Result<()>,
+{
+    let migration = crate::catalog_migration::V1_1Migration::new(qualifier);
+    let version = query(&migration.version_query())?;
+    if !migration.needs_migration(&version)? {
+        return Ok(());
+    }
+    let results = migration
+        .queries()
+        .iter()
+        .map(|sql| query(sql))
+        .collect::<Result<Vec<_>>>()?;
+    for statement in migration.statements(&results)? {
+        execute(&statement)?;
+    }
+    Ok(())
+}
+
+/// Async counterpart of [`migrate_to_v1_1_sync`].
+#[cfg(any(feature = "postgres", feature = "quack"))]
+pub(crate) async fn migrate_to_v1_1_async<Query, QueryFuture, Execute, ExecuteFuture>(
+    qualifier: Option<&str>,
+    query: Query,
+    execute: Execute,
+) -> Result<()>
+where
+    Query: Fn(String) -> QueryFuture,
+    QueryFuture: Future<Output = Result<crate::catalog_migration::MigrationRows>>,
+    Execute: Fn(String) -> ExecuteFuture,
+    ExecuteFuture: Future<Output = Result<()>>,
+{
+    let migration = crate::catalog_migration::V1_1Migration::new(qualifier);
+    let version = query(migration.version_query()).await?;
+    if !migration.needs_migration(&version)? {
+        return Ok(());
+    }
+    let mut results = Vec::new();
+    for sql in migration.queries() {
+        results.push(query(sql).await?);
+    }
+    for statement in migration.statements(&results)? {
+        execute(statement).await?;
+    }
+    Ok(())
+}
+
 fn unexpected_initialization_response(expected: &str) -> StorageError {
     StorageError::Backend(format!(
         "internal catalog initialization returned a response that did not contain {expected}"
@@ -222,14 +312,15 @@ macro_rules! impl_catalog_initialization_info_methods {
     };
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 macro_rules! impl_sync_catalog_initialization_request {
     (
         with_session = $with_session:ident,
         capture = |$this:ident| { $($capture:stmt)* },
         exists = |$exists_session:ident| $exists:expr,
         load = |$load_session:ident| $load:expr,
-        create = |$create_session:ident, $bootstrap:ident| $create:expr $(,)?
+        create = |$create_session:ident, $bootstrap:ident| $create:expr,
+        migrate = |$migrate_session:ident| $migrate:expr $(,)?
     ) => {
         fn run_initialization_request<'life0, 'async_trait>(
             &'life0 self,
@@ -258,6 +349,7 @@ macro_rules! impl_sync_catalog_initialization_request {
                             |$exists_session| $exists,
                             |$load_session| $load,
                             |$create_session, $bootstrap| $create,
+                            |$migrate_session| $migrate,
                         )
                     })
                     .await

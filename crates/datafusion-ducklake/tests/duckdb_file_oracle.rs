@@ -1,5 +1,10 @@
 #![cfg(feature = "duckdb")]
 
+#[path = "support/upstream_syntax.rs"]
+mod upstream_syntax;
+
+use upstream_syntax::normalize_upstream_sqllogictest_syntax;
+
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::process::Command;
@@ -31,7 +36,7 @@ use datafusion_ducklake_provider::{
     flush_inlined_data_for_catalog, merge_adjacent_files, register_ducklake_catalog,
     rewrite_data_files_with_options,
 };
-use ducklake_catalog::{SUPPORTED_VERSION, Snapshot, SnapshotId, SnapshotSelector};
+use ducklake_catalog::{Snapshot, SnapshotId, SnapshotSelector};
 use ducklake_storage::{
     CatalogBackend, CleanupOldFilesOptions, ExpireSnapshotsOptions, catalog_settings,
     duckdb_file::DuckDbCatalog, plan_table_scan,
@@ -69,7 +74,7 @@ async fn duckdb_created_duckdb_file_catalog_version_matches_supported_version() 
         .await
         .expect("DuckDB-created DuckDB-file DuckLake metadata should be readable");
 
-    assert_eq!(metadata.version, SUPPORTED_VERSION);
+    assert_eq!(metadata.version, duckdb_oracle_format_version());
 }
 
 #[tokio::test]
@@ -148,6 +153,8 @@ async fn duckdb_file_reads_datafusion_partitioned_append() {
         );
         return;
     };
+    // The test counts the files that small writes create.
+    fixture.persist_data_inlining_row_limit(0).unwrap();
 
     let datafusion_rows = datafusion_append_partitioned_rows(fixture.catalog_path()).await;
     let duckdb_rows =
@@ -265,6 +272,8 @@ async fn duckdb_file_registered_object_store_rewrite_expire_merge_cleanup() {
         );
         return;
     };
+    // The test counts the files that small writes create.
+    fixture.persist_data_inlining_row_limit(0).unwrap();
 
     let store = move_duckdb_file_fixture_data_to_memory_store(&fixture).await;
     let ctx = SessionContext::new();
@@ -541,6 +550,8 @@ async fn duckdb_file_registered_object_store_partitioned_rewrite_expire_merge_cl
         );
         return;
     };
+    // The test counts the files that small writes create.
+    fixture.persist_data_inlining_row_limit(0).unwrap();
 
     let store = move_duckdb_file_fixture_table_data_to_memory_store(&fixture, "partitioned").await;
     let ctx = SessionContext::new();
@@ -2279,10 +2290,14 @@ async fn upstream_duckdb_file_inlining_enabled_after_create_read_queries_match_d
 
 #[tokio::test]
 async fn upstream_duckdb_file_inlining_reserved_column_names_read_queries_match_datafusion() {
+    if duckdb_oracle_format_version() == "1.0" {
+        eprintln!("skipping: the upstream file needs a DuckLake 1.1 catalog");
+        return;
+    }
     assert_upstream_duckdb_file_provider_read_oracle(
         "external-projects/ducklake/test/sql/data_inlining/inlining_reserved_column_names.test",
         "ducklake_inlining_reserved_column_names.db",
-        7,
+        3,
     )
     .await;
 }
@@ -3179,7 +3194,7 @@ async fn upstream_duckdb_file_topn_file_pruning_read_queries_match_datafusion() 
     assert_upstream_duckdb_file_provider_read_oracle(
         "external-projects/ducklake/test/sql/stats/topn_file_pruning.test",
         "ducklake_topn_pruning.db",
-        3,
+        4,
     )
     .await;
 }
@@ -3737,10 +3752,7 @@ impl DuckDbFileFixture {
     }
 
     fn run_duckdb_with_logging(&self, sql: &str, log_error: bool) -> Option<String> {
-        let output = match Command::new("duckdb")
-            .args(["-no-init", "-batch", "-csv", "-noheader", "-c", sql])
-            .output()
-        {
+        let output = match duckdb_oracle_command().args(["-c", sql]).output() {
             Ok(output) => output,
             Err(err) => {
                 return skip_or_require_oracle(&format!("duckdb CLI could not be launched: {err}"));
@@ -4020,7 +4032,7 @@ async fn assert_upstream_duckdb_file_provider_read_oracle_with_options(
 ) {
     let path = workspace_path(relative_path);
     let source = match fs::read_to_string(&path) {
-        Ok(source) => source,
+        Ok(source) => normalize_upstream_sqllogictest_syntax(&source),
         Err(err) => {
             eprintln!(
                 "skipping upstream DuckDB-file sqllogictest oracle: {} is unavailable ({err})",
@@ -4094,6 +4106,7 @@ fn parse_duckdb_file_sqllogic_blocks(source: &str) -> Vec<DuckDbFileSqllogicBloc
         if trimmed.is_empty()
             || trimmed.starts_with('#')
             || trimmed.starts_with("require ")
+            || trimmed.starts_with("require-env ")
             || trimmed.starts_with("test-env ")
             || trimmed.starts_with("mode ")
         {
@@ -6153,11 +6166,6 @@ fn sqllogic_timestamp_value(
         return "-infinity".to_string();
     }
 
-    let value = if timezone && units_per_second == 1_000_000 && value == i128::from(i64::MAX - 1) {
-        value + 1_000
-    } else {
-        value
-    };
     let day_units = 86_400 * units_per_second;
     let days = value.div_euclid(day_units);
     let time_units = value.rem_euclid(day_units);
@@ -6328,6 +6336,37 @@ fn oracle_required() -> bool {
 /// enforces the requirement policy: when the oracle is required this panics
 /// loudly instead of letting a run pass without validating anything; otherwise it
 /// prints a prominent banner so a skipped run is never mistaken for a pass.
+/// DuckLake format version DuckDB uses for catalogs it creates as oracle fixtures.
+///
+/// Defaults to DuckLake 1.1, which DuckDB 2.0 also creates by default. Set
+/// `DUCKLAKE_ORACLE_FORMAT_VERSION=1.0` to run the oracles against 1.0
+/// catalogs instead.
+fn duckdb_oracle_format_version() -> String {
+    std::env::var("DUCKLAKE_ORACLE_FORMAT_VERSION").unwrap_or_else(|_| "1.1".to_string())
+}
+
+/// Name of an inlined data table system column (`row_id`, `begin_snapshot`,
+/// `end_snapshot`) in the catalog format the oracle fixtures use.
+fn inlined_system_column(name: &str) -> String {
+    if duckdb_oracle_format_version() == "1.0" {
+        name.to_string()
+    } else {
+        format!("_ducklake_{name}")
+    }
+}
+
+/// Base DuckDB CLI command for oracle SQL: CSV output without headers, no init
+/// file, and the configured default DuckLake format version for new catalogs.
+fn duckdb_oracle_command() -> Command {
+    let mut command = Command::new("duckdb");
+    command.args(["-no-init", "-batch", "-csv", "-noheader", "-cmd"]);
+    command.arg(format!(
+        "SET ducklake_default_version = '{}'",
+        duckdb_oracle_format_version()
+    ));
+    command
+}
+
 fn skip_or_require_oracle<T>(reason: &str) -> Option<T> {
     if oracle_required() {
         panic!(
@@ -6344,8 +6383,8 @@ fn skip_or_require_oracle<T>(reason: &str) -> Option<T> {
 }
 
 fn run_duckdb_script(sql: &str) -> Result<String, String> {
-    let output = Command::new("duckdb")
-        .args(["-no-init", "-batch", "-csv", "-noheader", "-c", sql])
+    let output = duckdb_oracle_command()
+        .args(["-c", sql])
         .output()
         .map_err(|err| {
             if oracle_required() {
@@ -7373,11 +7412,17 @@ fn duckdb_file_inlined_truncate_counts(catalog_path: &std::path::Path) -> (i64, 
     let quoted_table = duckdb_file_quote_sql_identifier(&table_name);
     let active_inlined_rows = duckdb_file_catalog_scalar_i64(
         catalog_path,
-        &format!("SELECT COUNT(*) FROM {quoted_table} WHERE end_snapshot IS NULL"),
+        &format!(
+            "SELECT COUNT(*) FROM {quoted_table} WHERE {} IS NULL",
+            inlined_system_column("end_snapshot")
+        ),
     );
     let closed_at_latest = duckdb_file_catalog_scalar_i64(
         catalog_path,
-        &format!("SELECT COUNT(*) FROM {quoted_table} WHERE end_snapshot = {latest_snapshot}"),
+        &format!(
+            "SELECT COUNT(*) FROM {quoted_table} WHERE {} = {latest_snapshot}",
+            inlined_system_column("end_snapshot")
+        ),
     );
     (latest_snapshot, active_inlined_rows, closed_at_latest)
 }

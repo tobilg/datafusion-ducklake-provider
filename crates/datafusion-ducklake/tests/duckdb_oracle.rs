@@ -1,5 +1,14 @@
 #![cfg(feature = "sqlite")]
 
+#[path = "support/upstream_syntax.rs"]
+mod upstream_syntax;
+
+use upstream_syntax::normalize_upstream_sqllogictest_syntax;
+
+#[cfg(feature = "variant")]
+#[path = "support/upstream_variant.rs"]
+mod upstream_variant;
+
 #[cfg(feature = "object-store-s3")]
 use std::collections::HashMap;
 use std::fs;
@@ -52,8 +61,8 @@ use datafusion_ducklake_provider::{
     rewrite_data_files_for_catalog, rewrite_data_files_with_options,
 };
 use ducklake_catalog::{
-    CatalogMetadata, DataFileId, MetadataKv, SUPPORTED_VERSION, SchemaEntry, SchemaId, SnapshotId,
-    SnapshotSelector, TableEntry, TableId, Validity, resolve_path,
+    CatalogMetadata, DataFileId, MetadataKv, SchemaEntry, SchemaId, SnapshotId, SnapshotSelector,
+    TableEntry, TableId, Validity, resolve_path,
 };
 use ducklake_storage::{
     CatalogBackend, CleanupOldFilesOptions, ExpireSnapshotsOptions, catalog_database_size_bytes,
@@ -93,7 +102,7 @@ async fn duckdb_created_sqlite_catalog_version_matches_supported_version() {
         .await
         .expect("DuckDB-created SQLite DuckLake metadata should be readable");
 
-    assert_eq!(metadata.version, SUPPORTED_VERSION);
+    assert_eq!(metadata.version, duckdb_oracle_format_version());
 }
 
 #[tokio::test]
@@ -842,7 +851,167 @@ async fn upstream_filter_stress_read_queries_match_datafusion() {
 async fn upstream_topn_file_pruning_read_queries_match_datafusion() {
     assert_upstream_provider_read_oracle(
         "external-projects/ducklake/test/sql/stats/topn_file_pruning.test",
+        4,
+    )
+    .await;
+}
+
+#[cfg(feature = "variant")]
+#[tokio::test]
+async fn upstream_variant_type_values_match_duckdb() {
+    upstream_variant::assert_upstream_variant_oracle(
+        "external-projects/ducklake/test/sql/types/variant.test",
+        1,
+    )
+    .await;
+}
+
+#[cfg(feature = "variant")]
+#[tokio::test]
+async fn upstream_data_inlining_variant_values_match_duckdb() {
+    upstream_variant::assert_upstream_variant_oracle(
+        "external-projects/ducklake/test/sql/data_inlining/data_inlining_variant.test",
+        1,
+    )
+    .await;
+}
+
+#[cfg(feature = "variant")]
+#[tokio::test]
+async fn upstream_appender_variant_stats_match_duckdb() {
+    upstream_variant::assert_upstream_variant_oracle(
+        "external-projects/ducklake/test/sql/metadata/appender_variant_stats.test",
+        4,
+    )
+    .await;
+}
+
+#[cfg(feature = "variant")]
+#[tokio::test]
+async fn upstream_variant_mixed_type_stats_match_duckdb() {
+    upstream_variant::assert_upstream_variant_oracle(
+        "external-projects/ducklake/test/sql/stats/variant_mixed_type_stats.test",
+        5,
+    )
+    .await;
+}
+
+#[cfg(feature = "variant")]
+#[tokio::test]
+async fn upstream_variant_shredded_stats_match_duckdb() {
+    upstream_variant::assert_upstream_variant_oracle(
+        "external-projects/ducklake/test/sql/stats/variant_shredded_stats.test",
+        11,
+    )
+    .await;
+}
+
+#[cfg(feature = "variant")]
+#[tokio::test]
+async fn upstream_variant_stats_special_chars_match_duckdb() {
+    upstream_variant::assert_upstream_variant_oracle(
+        "external-projects/ducklake/test/sql/stats/variant_stats_special_chars.test",
+        1,
+    )
+    .await;
+}
+
+#[cfg(feature = "variant")]
+#[tokio::test]
+async fn upstream_add_files_type_check_variant_matches_duckdb() {
+    upstream_variant::assert_upstream_variant_oracle(
+        "external-projects/ducklake/test/sql/add_files/add_files_type_check_variant.test",
         3,
+    )
+    .await;
+}
+
+#[cfg(feature = "variant")]
+#[tokio::test]
+async fn upstream_data_inlining_variant_types_values_match_duckdb() {
+    upstream_variant::assert_upstream_variant_oracle(
+        "external-projects/ducklake/test/sql/data_inlining/data_inlining_variant_types.test",
+        1,
+    )
+    .await;
+}
+
+#[cfg(feature = "variant")]
+#[tokio::test]
+async fn upstream_data_inlining_variant_unencodable_values_match_duckdb() {
+    upstream_variant::assert_upstream_variant_oracle(
+        "external-projects/ducklake/test/sql/data_inlining/data_inlining_variant_unencodable.test",
+        1,
+    )
+    .await;
+}
+
+#[cfg(feature = "variant")]
+#[tokio::test]
+async fn upstream_variant_inlining_version_gate_values_match_duckdb() {
+    upstream_variant::assert_upstream_variant_oracle(
+        "external-projects/ducklake/test/sql/data_inlining/variant_inlining_version_gate.test",
+        1,
+    )
+    .await;
+}
+
+#[cfg(feature = "variant")]
+#[tokio::test]
+async fn upstream_variant_and_expression_defaults_values_match_duckdb() {
+    upstream_variant::assert_upstream_variant_oracle(
+        "external-projects/ducklake/test/sql/default/variant_and_expression_defaults.test",
+        1,
+    )
+    .await;
+}
+
+#[cfg(feature = "variant")]
+#[tokio::test]
+async fn upstream_inlined_variant_commit_retry_values_match_duckdb() {
+    upstream_variant::assert_upstream_variant_oracle(
+        "external-projects/ducklake/test/sql/retry/inlined_variant_commit_retry.test",
+        1,
+    )
+    .await;
+}
+
+#[cfg(feature = "variant")]
+#[tokio::test]
+async fn upstream_variant_float_and_nested_shredded_stats_match_duckdb() {
+    upstream_variant::assert_upstream_variant_oracle(
+        "external-projects/ducklake/test/sql/stats/variant_float_and_nested_shredded_stats.test",
+        3,
+    )
+    .await;
+}
+
+#[cfg(feature = "variant")]
+#[tokio::test]
+async fn upstream_variant_stats_large_counts_match_duckdb() {
+    upstream_variant::assert_upstream_variant_oracle(
+        "external-projects/ducklake/test/sql/stats/variant_stats_large_counts.test",
+        1,
+    )
+    .await;
+}
+
+#[cfg(feature = "variant")]
+#[tokio::test]
+async fn upstream_variant_stats_quote_rewrite_match_duckdb() {
+    upstream_variant::assert_upstream_variant_oracle(
+        "external-projects/ducklake/test/sql/stats/variant_stats_quote_rewrite.test",
+        1,
+    )
+    .await;
+}
+
+#[cfg(feature = "variant")]
+#[tokio::test]
+async fn upstream_variant_stats_quoted_field_match_duckdb() {
+    upstream_variant::assert_upstream_variant_oracle(
+        "external-projects/ducklake/test/sql/stats/variant_stats_quoted_field.test",
+        1,
     )
     .await;
 }
@@ -1142,9 +1311,13 @@ async fn upstream_inlining_enabled_after_create_read_queries_match_datafusion() 
 
 #[tokio::test]
 async fn upstream_inlining_reserved_column_names_read_queries_match_datafusion() {
+    if duckdb_oracle_format_version() == "1.0" {
+        eprintln!("skipping: the upstream file needs a DuckLake 1.1 catalog");
+        return;
+    }
     assert_upstream_provider_read_oracle(
         "external-projects/ducklake/test/sql/data_inlining/inlining_reserved_column_names.test",
-        7,
+        3,
     )
     .await;
 }
@@ -1551,7 +1724,7 @@ async fn assert_upstream_provider_read_oracle_with_options(
 ) {
     let path = workspace_path(relative_path);
     let source = match fs::read_to_string(&path) {
-        Ok(source) => source,
+        Ok(source) => normalize_upstream_sqllogictest_syntax(&source),
         Err(err) => {
             eprintln!(
                 "skipping upstream DuckLake sqllogictest oracle: {} is unavailable ({err})",
@@ -1625,7 +1798,7 @@ async fn assert_upstream_filter_stress_provider_read_oracle(
 ) {
     let path = workspace_path(relative_path);
     let source = match fs::read_to_string(&path) {
-        Ok(source) => source,
+        Ok(source) => normalize_upstream_sqllogictest_syntax(&source),
         Err(err) => {
             eprintln!(
                 "skipping upstream DuckLake filter-stress oracle: {} is unavailable ({err})",
@@ -1790,7 +1963,7 @@ fn top_level_except_all(sql: &str) -> Option<usize> {
 async fn assert_upstream_catalog_provider_oracle(relative_path: &str, expected_cases: usize) {
     let path = workspace_path(relative_path);
     let source = match fs::read_to_string(&path) {
-        Ok(source) => source,
+        Ok(source) => normalize_upstream_sqllogictest_syntax(&source),
         Err(err) => {
             eprintln!(
                 "skipping upstream DuckLake catalog-provider oracle: {} is unavailable ({err})",
@@ -3003,56 +3176,54 @@ async fn upstream_stats_global_stats_datafusion_append_duckdb_readback() {
         &fixture,
         "test",
         "i",
-        &["Min", "42", "Max", "87", "Has Null", "true"],
+        &[("min", "42"), ("max", "87"), ("has_null", "true")],
     );
     assert_duckdb_stats_contains(
         &fixture,
         "dates",
         "d",
         &[
-            "Min",
-            "1992-01-01",
-            "Max",
-            "2000-02-03",
-            "Has Null",
-            "false",
+            ("min", "1992-01-01"),
+            ("max", "2000-02-03"),
+            ("has_null", "false"),
         ],
     );
     assert_duckdb_stats_contains(
         &fixture,
         "strings",
         "s",
-        &["Min", "bye bye", "Max", "hello wo", "Has Null", "false"],
+        &[
+            ("min", "bye bye"),
+            ("max", "hello wo"),
+            ("has_null", "false"),
+        ],
     );
     assert_duckdb_stats_contains(
         &fixture,
         "tinyints",
         "d",
-        &["Min", "10", "Max", "50", "Has Null", "false"],
+        &[("min", "10"), ("max", "50"), ("has_null", "false")],
     );
     assert_duckdb_stats_contains(
         &fixture,
         "decimals",
         "d",
-        &["Min", "12.50", "Max", "99.99", "Has Null", "false"],
+        &[("min", "12.50"), ("max", "99.99"), ("has_null", "false")],
     );
     assert_duckdb_stats_contains(
         &fixture,
         "booleans",
         "d",
-        &["Min", "false", "Max", "true", "Has Null", "false"],
+        &[("min", "false"), ("max", "true"), ("has_null", "false")],
     );
     assert_duckdb_stats_contains(
         &fixture,
         "timestamps",
         "d",
         &[
-            "Min",
-            "2024-01-01",
-            "Max",
-            "2025-06-15",
-            "Has Null",
-            "false",
+            ("min", "2024-01-01"),
+            ("max", "2025-06-15"),
+            ("has_null", "false"),
         ],
     );
 }
@@ -3074,7 +3245,7 @@ async fn upstream_stats_global_stats_transactions_datafusion_concurrent_append_d
         &fixture,
         "test",
         "i",
-        &["Min", "42", "Max", "84", "Has Null", "true"],
+        &[("min", "42"), ("max", "84"), ("has_null", "true")],
     );
 }
 
@@ -4689,6 +4860,8 @@ async fn upstream_rewrite_partitioning_datafusion_write_duckdb_readback() {
         );
         return;
     };
+    // The test counts the files that small writes create.
+    fixture.persist_data_inlining_row_limit(0).unwrap();
 
     let datafusion_rows = datafusion_rewrite_partitioning_rows(fixture.catalog_path()).await;
     let mut duckdb_rows =
@@ -5059,6 +5232,8 @@ async fn duckdb_reads_datafusion_sqlite_partitioned_rewrite_expire_merge_cleanup
         );
         return;
     };
+    // The test counts the files that small writes create.
+    fixture.persist_data_inlining_row_limit(0).unwrap();
 
     let datafusion_rows =
         datafusion_partitioned_rewrite_expire_merge_cleanup_rows(fixture.catalog_path()).await;
@@ -5729,15 +5904,15 @@ impl DuckDbMinioTestConfig {
         } else {
             (self.endpoint.as_str(), false)
         };
+        // DuckDB 2.0 deprecates the `s3_*` settings and warns on stdout for
+        // each. The secret prints one `true` row, so query output is read
+        // from a file.
         format!(
             "INSTALL httpfs; \
              LOAD httpfs; \
-             SET s3_endpoint = '{}'; \
-             SET s3_access_key_id = '{}'; \
-             SET s3_secret_access_key = '{}'; \
-             SET s3_region = '{}'; \
-             SET s3_use_ssl = {}; \
-             SET s3_url_style = 'path';",
+             CREATE OR REPLACE TEMPORARY SECRET ducklake_test_s3 (\
+             TYPE s3, ENDPOINT '{}', KEY_ID '{}', SECRET '{}', REGION '{}', \
+             USE_SSL {}, URL_STYLE 'path');",
             escape_sql_literal(endpoint),
             escape_sql_literal(&self.access_key_id),
             escape_sql_literal(&self.secret_access_key),
@@ -5856,18 +6031,29 @@ impl DuckDbS3Fixture {
     }
 
     fn duckdb_query_rows(&self, minio: &DuckDbMinioTestConfig, query: &str) -> Vec<(i32, String)> {
+        let output_path = self._tmp.path().join(format!(
+            "duckdb-s3-rows-{}-{}.csv",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("system time should be after Unix epoch")
+                .as_nanos()
+        ));
         let sql = format!(
             "{} \
              LOAD ducklake; \
              ATTACH 'ducklake:sqlite:{}' AS lake (DATA_PATH '{}'); \
-             {query};",
+             COPY ({query}) TO '{}' (FORMAT CSV, HEADER false);",
             minio.duckdb_settings_sql(),
             escape_sql_path(&self.catalog_path),
             escape_sql_literal(&self.data_path),
+            escape_sql_path(&output_path),
         );
-        let output = self
-            .run_duckdb(&sql)
+        self.run_duckdb(&sql)
             .expect("DuckDB S3 oracle query should succeed after fixture creation");
+        let output =
+            fs::read_to_string(&output_path).expect("DuckDB S3 oracle output should be readable");
+        let _ = fs::remove_file(&output_path);
         parse_csv_rows(&output)
     }
 
@@ -5925,10 +6111,7 @@ impl DuckDbS3Fixture {
     }
 
     fn run_duckdb(&self, sql: &str) -> Option<String> {
-        let output = match Command::new("duckdb")
-            .args(["-no-init", "-batch", "-csv", "-noheader", "-c", sql])
-            .output()
-        {
+        let output = match duckdb_oracle_command().args(["-c", sql]).output() {
             Ok(output) => output,
             Err(err) => {
                 return skip_or_require_oracle(&format!("duckdb CLI could not be launched: {err}"));
@@ -6220,6 +6403,37 @@ fn oracle_required() -> bool {
 /// enforces the requirement policy: when the oracle is required this panics
 /// loudly instead of letting a run pass without validating anything; otherwise it
 /// prints a prominent banner so a skipped run is never mistaken for a pass.
+/// DuckLake format version DuckDB uses for catalogs it creates as oracle fixtures.
+///
+/// Defaults to DuckLake 1.1, which DuckDB 2.0 also creates by default. Set
+/// `DUCKLAKE_ORACLE_FORMAT_VERSION=1.0` to run the oracles against 1.0
+/// catalogs instead.
+fn duckdb_oracle_format_version() -> String {
+    std::env::var("DUCKLAKE_ORACLE_FORMAT_VERSION").unwrap_or_else(|_| "1.1".to_string())
+}
+
+/// Name of an inlined data table system column (`row_id`, `begin_snapshot`,
+/// `end_snapshot`) in the catalog format the oracle fixtures use.
+fn inlined_system_column(name: &str) -> String {
+    if duckdb_oracle_format_version() == "1.0" {
+        name.to_string()
+    } else {
+        format!("_ducklake_{name}")
+    }
+}
+
+/// Base DuckDB CLI command for oracle SQL: CSV output without headers, no init
+/// file, and the configured default DuckLake format version for new catalogs.
+fn duckdb_oracle_command() -> Command {
+    let mut command = Command::new("duckdb");
+    command.args(["-no-init", "-batch", "-csv", "-noheader", "-cmd"]);
+    command.arg(format!(
+        "SET ducklake_default_version = '{}'",
+        duckdb_oracle_format_version()
+    ));
+    command
+}
+
 fn skip_or_require_oracle<T>(reason: &str) -> Option<T> {
     if oracle_required() {
         panic!(
@@ -6236,8 +6450,8 @@ fn skip_or_require_oracle<T>(reason: &str) -> Option<T> {
 }
 
 fn run_duckdb_script(sql: &str) -> Result<String, String> {
-    let output = Command::new("duckdb")
-        .args(["-no-init", "-batch", "-csv", "-noheader", "-c", sql])
+    let output = duckdb_oracle_command()
+        .args(["-c", sql])
         .output()
         .map_err(|err| {
             if oracle_required() {
@@ -6409,6 +6623,7 @@ fn parse_sqllogic_blocks(source: &str) -> Vec<SqllogicBlock> {
         if trimmed.is_empty()
             || trimmed.starts_with('#')
             || trimmed.starts_with("require ")
+            || trimmed.starts_with("require-env ")
             || trimmed.starts_with("test-env ")
             || trimmed.starts_with("mode ")
         {
@@ -8849,11 +9064,6 @@ fn sqllogic_timestamp_value(
         return "-infinity".to_string();
     }
 
-    let value = if timezone && units_per_second == 1_000_000 && value == i128::from(i64::MAX - 1) {
-        value + 1_000
-    } else {
-        value
-    };
     let day_units = 86_400 * units_per_second;
     let days = value.div_euclid(day_units);
     let time_units = value.rem_euclid(day_units);
@@ -12902,10 +13112,7 @@ impl DuckDbFixture {
     }
 
     fn run_duckdb(&self, sql: &str) -> Option<String> {
-        let output = match Command::new("duckdb")
-            .args(["-no-init", "-batch", "-csv", "-noheader", "-c", sql])
-            .output()
-        {
+        let output = match duckdb_oracle_command().args(["-c", sql]).output() {
             Ok(output) => output,
             Err(err) => {
                 return skip_or_require_oracle(&format!("duckdb CLI could not be launched: {err}"));
@@ -14573,6 +14780,8 @@ fn active_data_file_path(fixture: &DuckDbFixture, table_name: &str) -> std::path
         schema_name: "main".to_string(),
         path: schema_path,
         path_is_relative: schema_path_is_relative,
+        parent_schema_id: None,
+        schema_path: vec!["main".to_string()],
     };
     let table = TableEntry {
         table_id: TableId(table_id),
@@ -15108,8 +15317,14 @@ async fn deletion_from_file_and_inserted_inlining_rows(
 
     let delete_summary_query = "SELECT table_id, begin_snapshot, end_snapshot, delete_count, partial_max \
          FROM __ducklake_metadata_lake.ducklake_delete_file ORDER BY begin_snapshot";
-    let inlined_data_query = "SELECT row_id, begin_snapshot, end_snapshot, a \
-         FROM __ducklake_metadata_lake.ducklake_inlined_data_1_1 ORDER BY ALL";
+    let inlined_data_query = format!(
+        "SELECT {}, {}, {}, a \
+         FROM __ducklake_metadata_lake.ducklake_inlined_data_1_1 ORDER BY ALL",
+        inlined_system_column("row_id"),
+        inlined_system_column("begin_snapshot"),
+        inlined_system_column("end_snapshot"),
+    );
+    let inlined_data_query = inlined_data_query.as_str();
     let inlined_delete_query = "SELECT file_id, row_id, begin_snapshot \
          FROM __ducklake_metadata_lake.ducklake_inlined_delete_1 ORDER BY row_id";
 
@@ -17551,7 +17766,7 @@ fn assert_duckdb_stats_contains(
     fixture: &DuckDbFixture,
     table_name: &str,
     column_name: &str,
-    needles: &[&str],
+    expected: &[(&str, &str)],
 ) {
     assert_safe_identifier(table_name);
     assert_safe_identifier(column_name);
@@ -17561,12 +17776,35 @@ fn assert_duckdb_stats_contains(
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].len(), 1);
     let stats = &rows[0][0];
-    for needle in needles {
+    for (key, prefix) in expected {
+        let actual = duckdb_stats_entry(stats, key);
         assert!(
-            stats.contains(needle),
-            "DuckDB stats({table_name}.{column_name}) missing {needle:?}: {stats}"
+            actual.is_some_and(|actual| actual.starts_with(prefix)),
+            "DuckDB stats({table_name}.{column_name}) {key} is {actual:?}, expected it to start with {prefix:?}: {stats}"
         );
     }
+}
+
+/// Returns one entry of DuckDB's `stats()` struct, such as
+/// `{'has_null': true, 'max': 87, 'min': 42}`, without surrounding quotes.
+fn duckdb_stats_entry<'a>(stats: &'a str, key: &str) -> Option<&'a str> {
+    let marker = format!("'{key}': ");
+    let rest = &stats[stats.find(&marker)? + marker.len()..];
+    let end = rest.find(", '").or_else(|| rest.rfind('}'))?;
+    Some(rest[..end].trim_matches('\''))
+}
+
+#[test]
+fn duckdb_stats_entry_reads_struct_output() {
+    let stats = "{'approx_unique': 2, 'has_null': false, 'max': hello world, \
+                 'max_string_length': 11, 'min': '2024-01-01 00:00:00'}";
+    assert_eq!(duckdb_stats_entry(stats, "max"), Some("hello world"));
+    assert_eq!(
+        duckdb_stats_entry(stats, "min"),
+        Some("2024-01-01 00:00:00")
+    );
+    assert_eq!(duckdb_stats_entry(stats, "has_null"), Some("false"));
+    assert_eq!(duckdb_stats_entry(stats, "has_no_null"), None);
 }
 
 async fn data_inlining_table_stats_rows(
@@ -18268,7 +18506,10 @@ fn sqlite_inlined_flush_rows(catalog_path: &std::path::Path, table_name: &str) -
     );
     let rows_flushed: i64 = conn
         .query_row(
-            &format!("SELECT COUNT(*) FROM {physical_table} WHERE end_snapshot IS NULL"),
+            &format!(
+                "SELECT COUNT(*) FROM {physical_table} WHERE {} IS NULL",
+                inlined_system_column("end_snapshot")
+            ),
             [],
             |row| row.get(0),
         )
@@ -18292,7 +18533,10 @@ fn sqlite_active_inlined_rows(catalog_path: &std::path::Path, table_name: &str) 
         .unwrap();
     assert_safe_identifier(&physical_table);
     conn.query_row(
-        &format!("SELECT COUNT(*) FROM {physical_table} WHERE end_snapshot IS NULL"),
+        &format!(
+            "SELECT COUNT(*) FROM {physical_table} WHERE {} IS NULL",
+            inlined_system_column("end_snapshot")
+        ),
         [],
         |row| row.get(0),
     )
@@ -18652,12 +18896,14 @@ fn sqlite_inlined_table_truncate_counts(catalog_path: &std::path::Path) -> (i64,
         )
         .unwrap();
     let active_sql = format!(
-        "SELECT COUNT(*) FROM \"{}\" WHERE end_snapshot IS NULL",
-        table_name.replace('"', "\"\"")
+        "SELECT COUNT(*) FROM \"{}\" WHERE {} IS NULL",
+        table_name.replace('"', "\"\""),
+        inlined_system_column("end_snapshot")
     );
     let closed_sql = format!(
-        "SELECT COUNT(*) FROM \"{}\" WHERE end_snapshot = ?1",
-        table_name.replace('"', "\"\"")
+        "SELECT COUNT(*) FROM \"{}\" WHERE {} = ?1",
+        table_name.replace('"', "\"\""),
+        inlined_system_column("end_snapshot")
     );
     let active_inlined_rows: i64 = conn
         .query_row(active_sql.as_str(), [], |row| row.get(0))
@@ -19802,9 +20048,11 @@ fn duckdb_oracle_data_file_path(
             begin: SnapshotId(0),
             end: None,
         },
+        schema_path: vec![schema_name.clone()],
         schema_name,
         path: schema_path,
         path_is_relative: schema_path_is_relative,
+        parent_schema_id: None,
     };
     let table = TableEntry {
         table_id: TableId(table_id),

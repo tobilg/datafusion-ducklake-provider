@@ -1,3 +1,4 @@
+use ducklake_catalog::DuckLakeVersion;
 use uuid::Uuid;
 
 pub(crate) use crate::ducklake_sql_string_literal as sql_string;
@@ -26,6 +27,7 @@ pub(crate) struct CatalogBootstrap {
     pub(crate) data_path: String,
     pub(crate) encrypted: bool,
     pub(crate) created_by: String,
+    pub(crate) version: DuckLakeVersion,
 }
 
 impl CatalogBootstrap {
@@ -33,6 +35,7 @@ impl CatalogBootstrap {
         data_path: &str,
         encrypted: bool,
         snapshot_time_sql: impl Into<String>,
+        version: DuckLakeVersion,
     ) -> Self {
         Self {
             snapshot_time_sql: snapshot_time_sql.into(),
@@ -40,6 +43,7 @@ impl CatalogBootstrap {
             data_path: ducklake_store_data_path(data_path),
             encrypted,
             created_by: format!("datafusion-ducklake-provider {}", env!("CARGO_PKG_VERSION")),
+            version,
         }
     }
 }
@@ -62,6 +66,10 @@ pub(crate) fn bootstrap_from_options(
         data_path,
         options.encrypted.unwrap_or(false),
         snapshot_time_sql,
+        options
+            .ducklake_version
+            .or(options.default_new_catalog_version)
+            .unwrap_or(DuckLakeVersion::LATEST),
     ))
 }
 
@@ -416,12 +424,104 @@ pub(crate) fn render_create_schema(schema: &str) -> String {
     format!("CREATE SCHEMA IF NOT EXISTS {}", quote_ident(schema))
 }
 
-pub(crate) fn render_create_table_statements(qualifier: Option<&str>) -> Vec<String> {
-    REFERENCE_CATALOG_TABLES
+/// Columns DuckLake 1.1 appends to 1.0 metadata tables, in table order.
+pub(crate) const V1_1_ADDED_COLUMNS: &[(&str, ReferenceCatalogColumn)] = &[
+    ("ducklake_schema", col!("parent_schema_id", "BIGINT")),
+    ("ducklake_data_file", col!("row_group_count", "BIGINT")),
+    (
+        "ducklake_file_column_stats",
+        col!("min_is_exact", "BOOLEAN"),
+    ),
+    (
+        "ducklake_file_column_stats",
+        col!("max_is_exact", "BOOLEAN"),
+    ),
+    ("ducklake_delete_file", col!("row_group_count", "BIGINT")),
+    (
+        "ducklake_table_column_stats",
+        col!("min_is_exact", "BOOLEAN"),
+    ),
+    (
+        "ducklake_table_column_stats",
+        col!("max_is_exact", "BOOLEAN"),
+    ),
+];
+
+/// Metadata tables introduced by DuckLake 1.1.
+pub(crate) const V1_1_ADDED_TABLES: &[ReferenceCatalogTable] = &[ReferenceCatalogTable {
+    name: "ducklake_view_column_tag",
+    columns: &[
+        col!("view_id", "BIGINT"),
+        col!("column_name", "VARCHAR"),
+        col!("begin_snapshot", "BIGINT"),
+        col!("end_snapshot", "BIGINT"),
+        col!("key", "VARCHAR"),
+        col!("value", "VARCHAR"),
+    ],
+}];
+
+pub(crate) fn render_create_table_statements(
+    qualifier: Option<&str>,
+    version: DuckLakeVersion,
+) -> Vec<String> {
+    let v1_1 = version.supports_v1_1_metadata();
+    let mut statements: Vec<String> = REFERENCE_CATALOG_TABLES
         .iter()
-        .map(|table| render_create_table(table, qualifier))
-        .collect()
+        .map(|table| {
+            let added = V1_1_ADDED_COLUMNS
+                .iter()
+                .filter(|(name, _)| v1_1 && *name == table.name)
+                .map(|(_, column)| column);
+            render_create_table(table.name, table.columns.iter().chain(added), qualifier)
+        })
+        .collect();
+    if v1_1 {
+        statements.extend(
+            V1_1_ADDED_TABLES
+                .iter()
+                .map(|table| render_create_table(table.name, table.columns.iter(), qualifier)),
+        );
+    }
+    statements
 }
+
+/// DDL that upgrades the metadata tables of a 1.0 catalog to the 1.1 layout.
+pub(crate) fn render_v1_1_upgrade_statements(qualifier: Option<&str>) -> Vec<String> {
+    let mut statements: Vec<String> = V1_1_ADDED_COLUMNS
+        .iter()
+        .map(|(table, column)| {
+            format!(
+                "ALTER TABLE {} ADD COLUMN {} {}",
+                qualified_table(table, qualifier),
+                column.name,
+                column.sql_type
+            )
+        })
+        .collect();
+    statements.extend(
+        V1_1_ADDED_TABLES
+            .iter()
+            .map(|table| render_create_table(table.name, table.columns.iter(), qualifier)),
+    );
+    statements
+}
+
+/// Column lists for INSERTs into tables that gained columns in DuckLake 1.1.
+/// Naming the 1.0 columns keeps one statement valid for both layouts; the
+/// 1.1 columns default to NULL, which the format defines as "unknown".
+pub(crate) const SCHEMA_INSERT_COLUMNS: &str =
+    "schema_id, schema_uuid, begin_snapshot, end_snapshot, schema_name, path, path_is_relative";
+pub(crate) const DATA_FILE_INSERT_COLUMNS: &str = "data_file_id, table_id, begin_snapshot, \
+     end_snapshot, file_order, path, path_is_relative, file_format, record_count, \
+     file_size_bytes, footer_size, row_id_start, partition_id, encryption_key, mapping_id, \
+     partial_max";
+pub(crate) const DELETE_FILE_INSERT_COLUMNS: &str = "delete_file_id, table_id, begin_snapshot, \
+     end_snapshot, data_file_id, path, path_is_relative, format, delete_count, file_size_bytes, \
+     footer_size, encryption_key, partial_max";
+pub(crate) const FILE_COLUMN_STATS_INSERT_COLUMNS: &str = "data_file_id, table_id, column_id, \
+     column_size_bytes, value_count, null_count, min_value, max_value, contains_nan, extra_stats";
+pub(crate) const TABLE_COLUMN_STATS_INSERT_COLUMNS: &str =
+    "table_id, column_id, contains_null, contains_nan, min_value, max_value, extra_stats";
 
 pub(crate) fn render_bootstrap_statements(
     qualifier: Option<&str>,
@@ -432,7 +532,7 @@ pub(crate) fn render_bootstrap_statements(
     let metadata = qualified_table("ducklake_metadata", qualifier);
     let schema = qualified_table("ducklake_schema", qualifier);
     let created_schema = sql_string("created_schema:\"main\"");
-    let version = sql_string(ducklake_catalog::SUPPORTED_VERSION);
+    let version = sql_string(bootstrap.version.as_str());
     let created_by = sql_string(&bootstrap.created_by);
     let data_path = sql_string(&bootstrap.data_path);
     let encrypted = sql_string(if bootstrap.encrypted { "true" } else { "false" });
@@ -451,7 +551,10 @@ pub(crate) fn render_bootstrap_statements(
              ('data_path', {data_path}), \
              ('encrypted', {encrypted})"
         ),
-        format!("INSERT INTO {schema} VALUES (0, {schema_uuid}, 0, NULL, 'main', 'main/', true)"),
+        format!(
+            "INSERT INTO {schema} ({SCHEMA_INSERT_COLUMNS}) \
+             VALUES (0, {schema_uuid}, 0, NULL, 'main', 'main/', true)"
+        ),
     ]
 }
 
@@ -459,11 +562,12 @@ pub(crate) fn render_initialization_statements(
     qualifier: Option<&str>,
     bootstrap: &CatalogBootstrap,
 ) -> Vec<String> {
-    let mut statements = render_create_table_statements(qualifier);
+    let mut statements = render_create_table_statements(qualifier, bootstrap.version);
     statements.extend(render_bootstrap_statements(qualifier, bootstrap));
     statements
 }
 
+#[cfg(any(feature = "sqlite", feature = "duckdb", feature = "postgres"))]
 pub(crate) fn render_initialization_batch(
     qualifier: Option<&str>,
     bootstrap: &CatalogBootstrap,
@@ -476,10 +580,12 @@ pub(crate) fn render_initialization_batch(
         .join("\n")
 }
 
-fn render_create_table(table: &ReferenceCatalogTable, qualifier: Option<&str>) -> String {
-    let columns = table
-        .columns
-        .iter()
+fn render_create_table<'a>(
+    name: &str,
+    columns: impl Iterator<Item = &'a ReferenceCatalogColumn>,
+    qualifier: Option<&str>,
+) -> String {
+    let columns = columns
         .map(|column| {
             let primary_key = if column.primary_key {
                 " PRIMARY KEY"
@@ -492,11 +598,11 @@ fn render_create_table(table: &ReferenceCatalogTable, qualifier: Option<&str>) -
         .join(", ");
     format!(
         "CREATE TABLE {}({columns})",
-        qualified_table(table.name, qualifier)
+        qualified_table(name, qualifier)
     )
 }
 
-fn qualified_table(table: &str, qualifier: Option<&str>) -> String {
+pub(crate) fn qualified_table(table: &str, qualifier: Option<&str>) -> String {
     qualifier
         .map(|qualifier| format!("{}.{}", quote_ident(qualifier), table))
         .unwrap_or_else(|| table.to_string())

@@ -101,7 +101,8 @@ impl crate::inlined_values::InlinedSqlValueDecoder<&DuckDbValue> for QuackInline
             (TimeUnit::Millisecond, DuckDbValue::TimestampMillis(value)) => Ok(Some(*value)),
             (TimeUnit::Microsecond, DuckDbValue::TimestampMicros(value))
             | (TimeUnit::Microsecond, DuckDbValue::TimestampTzMicros(value)) => Ok(Some(*value)),
-            (TimeUnit::Nanosecond, DuckDbValue::TimestampNanos(value)) => Ok(Some(*value)),
+            (TimeUnit::Nanosecond, DuckDbValue::TimestampNanos(value))
+            | (TimeUnit::Nanosecond, DuckDbValue::TimestampTzNanos(value)) => Ok(Some(*value)),
             (TimeUnit::Second, other) => Err(quack_value_type_error(
                 self.field_name,
                 "TIMESTAMP_S",
@@ -326,6 +327,12 @@ fn quack_value_to_json(field: &SchemaField, value: &DuckDbValue, json: &mut Stri
         DuckLakeType::TimestampNs => {
             let DuckDbValue::TimestampNanos(value) = value else {
                 return Err(quack_value_type_error(&field.name, "TIMESTAMP_NS", value));
+            };
+            json.push_str(&value.to_string());
+        }
+        DuckLakeType::TimestampTzNs => {
+            let DuckDbValue::TimestampTzNanos(value) = value else {
+                return Err(quack_value_type_error(&field.name, "TIMESTAMPTZ_NS", value));
             };
             json.push_str(&value.to_string());
         }

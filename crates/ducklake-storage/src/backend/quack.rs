@@ -792,9 +792,9 @@ impl QuackCatalog {
         let mut chunks = prepare.results;
 
         if prepare.needs_more_fetch {
-            loop {
+            for batch_index in 1u64.. {
                 let response = client
-                    .send(&connection.fetch_request(result_uuid))
+                    .send(&connection.fetch_request(result_uuid, batch_index))
                     .await
                     .map_err(|err| {
                         StorageError::Backend(format!("Quack query {sql:?} fetch failed: {err}"))
@@ -847,6 +847,19 @@ impl QuackCatalog {
             .unwrap_or(table)
     }
 
+    async fn inlined_system_columns(&self) -> Result<crate::inlined_values::InlinedSystemColumns> {
+        let version = self
+            .query_sql(crate::inlined_values::catalog_version_sql(
+                &self.metadata_table_identifier("ducklake_metadata"),
+            ))
+            .await?
+            .typed_rows()
+            .next()
+            .map(|row| row.get_string(0))
+            .transpose()?;
+        crate::inlined_values::InlinedSystemColumns::for_catalog_version(version.as_deref())
+    }
+
     fn dynamic_metadata_table_identifier(&self, table_name: &str) -> String {
         let Some(catalog) = self.metadata_catalog.as_deref() else {
             return quack_quote_identifier(table_name);
@@ -881,6 +894,8 @@ fn quack_error_invalidates_connection(err: &StorageError) -> bool {
         && (message.contains("failed to send Quack request")
             || message.contains("failed to read Quack response body")
             || message.contains("Quack server returned HTTP status")
+            || message.contains("Connection heartbeat lease expired")
+            || message.contains("Invalid connection id")
             || message.contains("truncated Quack DuckDB binary message")
             || message.contains("trailing bytes in Quack binary message"))
 }
@@ -951,7 +966,7 @@ const QUACK_STAGED_TABLES: &[(&str, &str)] = &[
          record_count BIGINT, file_size_bytes BIGINT, footer_size BIGINT, \
          row_id_start BIGINT, partition_id BIGINT, encryption_key VARCHAR, \
          mapping_id UBIGINT, partial_max BIGINT, begin_snapshot BIGINT, \
-         compaction_id BIGINT",
+         compaction_id BIGINT, row_group_count BIGINT, created_by_ducklake BOOLEAN",
     ),
     (
         "ducklake_staged_data_file_column_stats",
@@ -959,7 +974,7 @@ const QUACK_STAGED_TABLES: &[(&str, &str)] = &[
          column_size_bytes BIGINT, has_num_values BOOLEAN, num_values BIGINT, \
          has_null_count BOOLEAN, null_count BIGINT, has_min BOOLEAN, min_value VARCHAR, \
          has_max BOOLEAN, max_value VARCHAR, has_contains_nan BOOLEAN, contains_nan BOOLEAN, \
-         any_valid BOOLEAN, extra_stats VARCHAR",
+         any_valid BOOLEAN, extra_stats VARCHAR, min_is_exact BOOLEAN, max_is_exact BOOLEAN",
     ),
     (
         "ducklake_staged_data_file_partition",
@@ -972,7 +987,8 @@ const QUACK_STAGED_TABLES: &[(&str, &str)] = &[
          file_size_bytes BIGINT, footer_size BIGINT, encryption_key VARCHAR, \
          begin_snapshot BIGINT, max_snapshot BIGINT, source VARCHAR, \
          overwrites_existing_delete BOOLEAN, overwrite_delete_file_id BIGINT, \
-         overwrite_delete_file_path VARCHAR, attached_local_file_id BIGINT",
+         overwrite_delete_file_path VARCHAR, attached_local_file_id BIGINT, \
+         row_group_count BIGINT",
     ),
     (
         "ducklake_staged_inlined_data",
@@ -988,7 +1004,7 @@ const QUACK_STAGED_TABLES: &[(&str, &str)] = &[
          has_num_values BOOLEAN, num_values BIGINT, has_null_count BOOLEAN, \
          null_count BIGINT, has_min BOOLEAN, min_value VARCHAR, has_max BOOLEAN, \
          max_value VARCHAR, has_contains_nan BOOLEAN, contains_nan BOOLEAN, \
-         any_valid BOOLEAN, extra_stats VARCHAR",
+         any_valid BOOLEAN, extra_stats VARCHAR, min_is_exact BOOLEAN, max_is_exact BOOLEAN",
     ),
     (
         "ducklake_staged_inlined_delete",
@@ -1003,6 +1019,7 @@ const QUACK_STAGED_TABLES: &[(&str, &str)] = &[
         "path VARCHAR, data_file_id BIGINT",
     ),
     ("ducklake_staged_tables_deleted_from", "table_id BIGINT"),
+    ("ducklake_staged_tables_delete_attempted", "table_id BIGINT"),
     (
         "ducklake_staged_flushed_inlined",
         "inlined_table_name VARCHAR, schema_version BIGINT, flush_snapshot_id BIGINT",
@@ -1356,7 +1373,7 @@ fn quack_staged_data_file_sql(
         .map_err(|_| StorageError::Backend("DuckLake staged append file order overflow".into()))?;
     Ok(format!(
         "INSERT INTO ducklake_staged_data_file VALUES \
-         ({}, {}, {}, {}, false, 'parquet', {}, {}, {}, {}, {}, {}, {}, {}, {}, NULL);",
+         ({}, {}, {}, {}, false, 'parquet', {}, {}, {}, {}, {}, {}, {}, {}, {}, NULL, {}, {});",
         local_file_id,
         file.table_id.0,
         file_order,
@@ -1370,13 +1387,17 @@ fn quack_staged_data_file_sql(
         quack_opt_i64_sql(file.mapping_id.map(|id| id.0)),
         quack_opt_i64_sql(file.partial_max.map(|snapshot| snapshot.0)),
         plan.begin_snapshot,
+        quack_opt_i64_sql(file.row_group_count),
+        // Only a file added from outside has a name mapping; the server
+        // must not delete such a file when the commit fails.
+        quack_sql_bool(file.mapping_id.is_none()),
     ))
 }
 
 fn quack_staged_file_column_stats_sql(local_file_id: i64, stats: &FileColumnStats) -> String {
     format!(
         "INSERT INTO ducklake_staged_data_file_column_stats VALUES \
-         ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {});",
+         ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {});",
         local_file_id,
         stats.table_id.0,
         stats.column_id.0,
@@ -1393,6 +1414,8 @@ fn quack_staged_file_column_stats_sql(local_file_id: i64, stats: &FileColumnStat
         quack_opt_bool_sql(stats.contains_nan),
         quack_sql_bool(stats.value_count.unwrap_or(0) > stats.null_count.unwrap_or(0)),
         quack_opt_string_sql(stats.extra_stats.as_deref()),
+        quack_sql_bool(stats.min_is_exact.unwrap_or(false)),
+        quack_sql_bool(stats.max_is_exact.unwrap_or(false)),
     )
 }
 
@@ -1410,7 +1433,7 @@ fn quack_staged_delete_file_sql(
     let overwrites_existing_delete = file.overwritten_delete_file_id.is_some();
     Ok(format!(
         "INSERT INTO ducklake_staged_delete_file VALUES \
-         ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, 'REGULAR', {}, {}, NULL, {});",
+         ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, 'REGULAR', {}, {}, NULL, {}, {});",
         file.table_id.0,
         quack_opt_string_sql(Some(data_file_path)),
         file.data_file_id.0,
@@ -1425,6 +1448,7 @@ fn quack_staged_delete_file_sql(
         quack_sql_bool(overwrites_existing_delete),
         quack_opt_i64_sql(file.overwritten_delete_file_id.map(|id| id.0)),
         quack_opt_i64_sql(attached_local_file_id),
+        quack_opt_i64_sql(file.row_group_count),
     ))
 }
 
@@ -1605,12 +1629,22 @@ fn quack_inlined_sql_value(field: &SchemaField, array: &dyn Array, row: usize) -
         field.ducklake_type,
         DuckLakeType::Struct | DuckLakeType::List | DuckLakeType::Map
     ) {
-        return crate::inlined_values::inlined_duckdb_literal_value(
+        if array.is_null(row) {
+            return Ok("NULL".into());
+        }
+        let literal = crate::inlined_values::inlined_duckdb_literal_value(
             field,
             array,
             row,
             "Quack inlined append",
             crate::inlined_values::InlinedIntervalFormat::MicrosecondsOnly("Quack"),
+        )?;
+        // The nested literal is text that DuckDB casts to the column type;
+        // a map literal is no SQL expression of its own.
+        return crate::inlined_values::duckdb_nested_inlined_value_expr(
+            &sql_string_literal(&literal),
+            field,
+            InlinedSqlDialect::Quack,
         );
     }
     crate::inlined_values::encode_inlined_scalar_value(
@@ -1642,10 +1676,17 @@ impl_inlined_scalar_value_encoder!(
         float32(value) => quack_inlined_float_value(value.is_finite(), value.to_string(), "FLOAT"),
         float64(value) => quack_inlined_float_value(value.is_finite(), value.to_string(), "DOUBLE"),
         text(field, value) => quack_inlined_text_value(field, value),
-        bytes(_field, value) => Ok(format!(
-            "from_hex({})",
-            sql_string_literal(&crate::hex_encode_bytes(&value))
-        )),
+        bytes(field, value) => {
+            let bytes = format!(
+                "from_hex({})",
+                sql_string_literal(&crate::hex_encode_bytes(&value))
+            );
+            Ok(if matches!(field.ducklake_type, DuckLakeType::Variant) {
+                format!("variant_bytes_to_variant({bytes})")
+            } else {
+                bytes
+            })
+        },
     }
 );
 
@@ -1878,6 +1919,17 @@ impl_async_commit_ops!(
                     next_file_id,
                 ))
                 .await?;
+            if catalog.table_exists("ducklake_schema_versions").await? {
+                catalog
+                    .execute_catalog_command(
+                        &crate::catalog_queries::record_table_schema_versions(
+                            snapshot_id,
+                            schema_version,
+                            true,
+                        ),
+                    )
+                    .await?;
+            }
             Ok(())
         },
         insert_snapshot_change = |_this, catalog, snapshot_id, changes_made, commit_message| async {
@@ -2182,6 +2234,7 @@ fn is_quack_metadata_identifier(identifier: &str) -> bool {
             | "ducklake_table_stats"
             | "ducklake_tag"
             | "ducklake_view"
+            | "ducklake_view_column_tag"
     ) || identifier.starts_with("ducklake_inlined_data_")
         || identifier.starts_with("ducklake_inlined_delete_")
 }
@@ -2260,7 +2313,9 @@ impl_async_inlined_read_executor!(
                 quack_quote_identifier,
             )?;
             let table_identifier = this.dynamic_metadata_table_identifier(&table.table_name);
+            let columns = this.inlined_system_columns().await?;
             let sql = crate::inlined_values::read_inlined_data_sql(
+                columns,
                 &table_identifier,
                 &projection,
                 &snapshot.0.to_string(),
@@ -2281,7 +2336,9 @@ impl_async_inlined_read_executor!(
                 quack_quote_identifier,
             )?;
             let table_identifier = this.dynamic_metadata_table_identifier(&table.table_name);
+            let columns = this.inlined_system_columns().await?;
             let sql = crate::inlined_values::read_inlined_data_with_metadata_sql(
+                columns,
                 &table_identifier,
                 &projection,
                 &snapshot.0.to_string(),
@@ -2356,6 +2413,38 @@ impl crate::catalog_initialization_methods::CatalogInitializationExecutor for Qu
                         )
                         .await
                     },
+                    || async {
+                        let metadata_catalog = self.metadata_catalog.clone();
+                        self.run_unlocked_write_transaction(
+                            "Quack catalog migration",
+                            None,
+                            None,
+                            |catalog| {
+                                Box::pin(async move {
+                                    crate::catalog_initialization_methods::migrate_to_v1_1_async(
+                                        metadata_catalog.as_deref(),
+                                        |sql: String| async move {
+                                            catalog
+                                                .query_sql(sql)
+                                                .await?
+                                                .typed_rows()
+                                                .map(|row| {
+                                                    (0..row.values.len())
+                                                        .map(|idx| row.opt_string(idx))
+                                                        .collect::<Result<Vec<_>>>()
+                                                })
+                                                .collect::<Result<Vec<_>>>()
+                                        },
+                                        |sql: String| async move {
+                                            catalog.query_sql(sql).await.map(|_| ())
+                                        },
+                                    )
+                                    .await
+                                })
+                            },
+                        )
+                        .await
+                    },
                 )
                 .await
         })
@@ -2378,6 +2467,10 @@ impl CatalogBackend for QuackCatalog {
     impl_async_inlined_read_methods!();
 
     impl_catalog_backend_commit_methods!();
+
+    fn inlines_variant_natively(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]

@@ -63,7 +63,7 @@ cd "$ROOT_DIR"
 cargo test -p ducklake-storage --no-default-features --features quack \
   live_quack_ -- --nocapture
 
-cargo test -p datafusion-ducklake-provider --no-default-features --features quack \
+cargo test -p datafusion-ducklake-provider --no-default-features --features quack,variant \
   --test quack_live -- --nocapture
 
 DUCKLAKE_UPSTREAM_SQLLOGIC_PROFILES=quack-live \

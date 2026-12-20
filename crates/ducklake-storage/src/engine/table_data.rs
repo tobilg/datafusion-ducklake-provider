@@ -37,6 +37,9 @@ pub struct AppendFile {
     pub encryption_key: Option<String>,
     pub mapping_id: Option<ducklake_catalog::MappingId>,
     pub partial_max: Option<ducklake_catalog::SnapshotId>,
+    /// Number of row groups in the file. Recorded by DuckLake 1.1 catalogs;
+    /// leave `None` for a 1.0 catalog.
+    pub row_group_count: Option<i64>,
 }
 
 #[cfg(any(
@@ -237,6 +240,9 @@ pub struct DeleteFileCommit {
     pub footer_size: Option<i64>,
     pub partial_max: Option<ducklake_catalog::SnapshotId>,
     pub overwritten_delete_file_id: Option<ducklake_catalog::DeleteFileId>,
+    /// Number of row groups of a Parquet delete file. Recorded by DuckLake
+    /// 1.1 catalogs; `None` for Puffin files and 1.0 catalogs.
+    pub row_group_count: Option<i64>,
 }
 
 #[cfg(any(

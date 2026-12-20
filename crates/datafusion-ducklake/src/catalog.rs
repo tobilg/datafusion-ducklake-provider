@@ -20,8 +20,8 @@ use datafusion::object_store::{ObjectStoreExt, path::Path as ObjectStorePath};
 use datafusion::physical_plan::ExecutionPlan;
 use datafusion::prelude::{SessionConfig, SessionContext};
 use ducklake_catalog::{
-    CatalogError, SUPPORTED_VERSION, SchemaEntry, Snapshot, SnapshotId, SnapshotSelector,
-    TableEntry, TableId, ViewEntry, resolve_snapshot,
+    CatalogError, SchemaEntry, Snapshot, SnapshotId, SnapshotSelector, TableEntry, TableId,
+    ViewEntry, resolve_snapshot,
 };
 #[cfg(feature = "sqlite")]
 use ducklake_storage::sqlite::SqliteCatalog;
@@ -345,6 +345,7 @@ where
 
         let commit = CreateSchemaCommit {
             schema_name: name.to_string(),
+            parent_schema: None,
             commit_message: "datafusion create schema".into(),
         };
         commit_create_schema_blocking(Arc::clone(&self.backend), commit)?;
@@ -761,7 +762,7 @@ impl TableProvider for DanglingDuckLakeView {
     async fn scan(
         &self,
         _state: &dyn Session,
-        _projection: Option<&Vec<usize>>,
+        _projection: Option<&[usize]>,
         _filters: &[Expr],
         _limit: Option<usize>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
@@ -1194,6 +1195,7 @@ where
         runtime.block_on(async move {
             for attempt in 0..64 {
                 let metadata = backend.metadata().await.map_err(to_df_err)?;
+                validate_create_table_column_names(&metadata, &commit)?;
                 let snapshots = backend.snapshots().await.map_err(to_df_err)?;
                 let latest = latest_snapshot(&snapshots)?.clone();
                 let schemas = backend
@@ -1212,6 +1214,8 @@ where
                     &input_schema,
                     &batches,
                     backend.supports_inlined_appends(),
+                    backend.inlines_variant_natively(),
+                    backend.inlined_nested_values_hold_nul(),
                     session_default_data_inlining_row_limit,
                 )?;
                 match staged {
@@ -1281,6 +1285,29 @@ where
     .map_err(|_| DataFusionError::Plan("DuckLake create-table-with-data commit panicked".into()))?
 }
 
+fn validate_create_table_column_names(
+    metadata: &ducklake_catalog::CatalogMetadata,
+    commit: &CreateTableCommit,
+) -> Result<()> {
+    ducklake_storage::validate_top_level_column_names(
+        metadata,
+        commit
+            .columns
+            .iter()
+            .filter(|column| column.parent_column.is_none())
+            .map(|column| column.column_name.as_str()),
+    )
+    .map_err(to_df_err)?;
+    ducklake_storage::validate_column_types(
+        metadata,
+        commit
+            .columns
+            .iter()
+            .map(|column| column.column_type.as_str()),
+    )
+    .map_err(to_df_err)
+}
+
 fn commit_create_table_blocking<B>(backend: Arc<B>, commit: CreateTableCommit) -> Result<SnapshotId>
 where
     B: CatalogBackend + 'static,
@@ -1290,9 +1317,11 @@ where
             .enable_all()
             .build()
             .map_err(|err| DataFusionError::External(Box::new(err)))?;
-        runtime
-            .block_on(backend.commit_create_table(commit))
-            .map_err(to_df_err)
+        runtime.block_on(async move {
+            let metadata = backend.metadata().await.map_err(to_df_err)?;
+            validate_create_table_column_names(&metadata, &commit)?;
+            backend.commit_create_table(commit).await.map_err(to_df_err)
+        })
     })
     .join()
     .map_err(|_| DataFusionError::Plan("DuckLake create-table commit panicked".into()))?
@@ -2426,15 +2455,9 @@ where
     B: CatalogBackend + 'static,
 {
     let metadata = backend.metadata().await.map_err(to_df_err)?;
-    if metadata.version != SUPPORTED_VERSION {
-        return Err(to_df_err(
-            CatalogError::UnsupportedVersion {
-                found: metadata.version,
-                supported: SUPPORTED_VERSION.into(),
-            }
-            .into(),
-        ));
-    }
+    metadata
+        .format_version()
+        .map_err(|err| to_df_err(err.into()))?;
     Ok(())
 }
 

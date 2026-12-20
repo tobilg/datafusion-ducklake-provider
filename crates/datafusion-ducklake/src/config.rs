@@ -39,6 +39,13 @@ pub struct DuckLakeConfig {
     /// This is the DataFusion-native equivalent of DuckDB's
     /// `ducklake_default_data_inlining_row_limit` setting.
     pub default_data_inlining_row_limit: usize,
+    /// Session-scoped DuckLake format version for catalogs created by
+    /// `ATTACH` without a `DUCKLAKE_VERSION` option. `None` creates catalogs
+    /// at the latest supported version. Existing catalogs keep their version.
+    ///
+    /// This is the DataFusion-native equivalent of DuckDB's
+    /// `ducklake_default_version` setting.
+    pub default_version: Option<String>,
     /// Session-scoped opt-in path-containment guard.
     ///
     /// When enabled, every catalog-supplied file path resolved for read, write,
@@ -81,6 +88,7 @@ impl Default for DuckLakeConfig {
             target_file_size: None,
             max_retry_count: DUCKLAKE_DEFAULT_MAX_RETRY_COUNT,
             default_data_inlining_row_limit: DUCKLAKE_DEFAULT_DATA_INLINING_ROW_LIMIT,
+            default_version: None,
             contain_paths: false,
             #[cfg(any(
                 feature = "sqlite",
@@ -109,6 +117,14 @@ impl DuckLakeConfig {
 
     pub fn default_data_inlining_row_limit(&self) -> usize {
         self.default_data_inlining_row_limit
+    }
+
+    /// The format version for new catalogs, if one is configured.
+    pub fn default_version(&self) -> Result<Option<ducklake_catalog::DuckLakeVersion>> {
+        self.default_version
+            .as_deref()
+            .map(|value| parse_ducklake_version(value, "ducklake.default_version"))
+            .transpose()
     }
 
     pub fn contain_paths(&self) -> bool {
@@ -177,6 +193,19 @@ impl ExtensionOptions for DuckLakeConfig {
                 )?;
                 Ok(())
             }
+            "default_version" => {
+                // An empty value restores the default: the latest version.
+                self.default_version = if value.is_empty() {
+                    None
+                } else {
+                    Some(
+                        parse_ducklake_version(value, "ducklake.default_version")?
+                            .as_str()
+                            .to_string(),
+                    )
+                };
+                Ok(())
+            }
             "contain_paths" => {
                 self.contain_paths = parse_bool_option(value, "ducklake.contain_paths")?;
                 Ok(())
@@ -205,12 +234,30 @@ impl ExtensionOptions for DuckLakeConfig {
                 description: "Session-scoped DuckLake data inlining row limit fallback",
             },
             ConfigEntry {
+                key: "default_version".to_string(),
+                value: self.default_version.clone(),
+                description: "Session-scoped DuckLake format version for newly created catalogs",
+            },
+            ConfigEntry {
                 key: "contain_paths".to_string(),
                 value: Some(self.contain_paths.to_string()),
                 description: "Session-scoped opt-in guard rejecting catalog file paths outside data_path",
             },
         ]
     }
+}
+
+/// Parses a DuckLake format version given as a setting or ATTACH option.
+pub(crate) fn parse_ducklake_version(
+    value: &str,
+    option: &str,
+) -> Result<ducklake_catalog::DuckLakeVersion> {
+    ducklake_catalog::DuckLakeVersion::parse(value.trim()).map_err(|_| {
+        DataFusionError::Configuration(format!(
+            "unsupported DuckLake version {value:?} for {option}; supported versions are {}",
+            ducklake_catalog::DuckLakeVersion::supported_list()
+        ))
+    })
 }
 
 impl ConfigExtension for DuckLakeConfig {
@@ -238,6 +285,27 @@ pub(crate) fn ensure_ducklake_config_options(ctx: &SessionContext) {
             .extensions
             .insert(DuckLakeConfig::default());
     }
+}
+
+/// The session's format version for newly created catalogs, if configured.
+#[cfg(any(
+    feature = "sqlite",
+    feature = "duckdb",
+    feature = "postgres",
+    feature = "quack"
+))]
+pub(crate) fn ducklake_session_default_version(
+    ctx: &SessionContext,
+) -> Result<Option<ducklake_catalog::DuckLakeVersion>> {
+    ctx.state_ref()
+        .read()
+        .config()
+        .options()
+        .extensions
+        .get::<DuckLakeConfig>()
+        .map(DuckLakeConfig::default_version)
+        .transpose()
+        .map(Option::flatten)
 }
 
 pub fn reset_ducklake_target_file_size(ctx: &SessionContext) -> Result<()> {

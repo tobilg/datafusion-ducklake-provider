@@ -81,7 +81,7 @@ fn reference_catalog_tables_match_ducklake_initializer_shape() {
 
 #[test]
 fn bootstrap_uses_reference_rows_and_generated_uuid() {
-    let bootstrap = CatalogBootstrap::new("/tmp/lake", true, "NOW()");
+    let bootstrap = CatalogBootstrap::new("/tmp/lake", true, "NOW()", DuckLakeVersion::V1_0);
     Uuid::parse_str(&bootstrap.schema_uuid).unwrap();
     let sql = render_bootstrap_statements(Some("meta"), &bootstrap).join(";\n");
 
@@ -91,6 +91,117 @@ fn bootstrap_uses_reference_rows_and_generated_uuid() {
     assert!(sql.contains("('data_path', '/tmp/lake/')"));
     assert!(sql.contains("('encrypted', 'true')"));
     assert!(sql.contains("'main', 'main/', true"));
+}
+
+#[test]
+fn create_statements_follow_the_catalog_version() {
+    let v1_0 = render_create_table_statements(None, DuckLakeVersion::V1_0);
+    let v1_1 = render_create_table_statements(None, DuckLakeVersion::V1_1);
+
+    assert_eq!(v1_0.len(), REFERENCE_CATALOG_TABLES.len());
+    assert_eq!(v1_1.len(), REFERENCE_CATALOG_TABLES.len() + 1);
+    assert!(!v1_0.join(";").contains("row_group_count"));
+    assert!(!v1_0.join(";").contains("ducklake_view_column_tag"));
+
+    let table = |name: &str| {
+        v1_1.iter()
+            .find(|sql| sql.starts_with(&format!("CREATE TABLE {name}(")))
+            .unwrap()
+    };
+    assert!(
+        table("ducklake_schema").ends_with("path_is_relative BOOLEAN, parent_schema_id BIGINT)")
+    );
+    assert!(table("ducklake_data_file").ends_with("partial_max BIGINT, row_group_count BIGINT)"));
+    assert!(table("ducklake_delete_file").ends_with("partial_max BIGINT, row_group_count BIGINT)"));
+    for stats in ["ducklake_file_column_stats", "ducklake_table_column_stats"] {
+        assert!(
+            table(stats)
+                .ends_with("extra_stats VARCHAR, min_is_exact BOOLEAN, max_is_exact BOOLEAN)")
+        );
+    }
+    assert_eq!(
+        table("ducklake_view_column_tag"),
+        "CREATE TABLE ducklake_view_column_tag(view_id BIGINT, column_name VARCHAR, \
+         begin_snapshot BIGINT, end_snapshot BIGINT, key VARCHAR, value VARCHAR)"
+    );
+}
+
+#[test]
+fn upgrade_statements_turn_the_1_0_layout_into_the_1_1_layout() {
+    let upgrade = render_v1_1_upgrade_statements(Some("meta"));
+    assert_eq!(
+        upgrade.len(),
+        V1_1_ADDED_COLUMNS.len() + V1_1_ADDED_TABLES.len()
+    );
+    assert_eq!(
+        upgrade[0],
+        "ALTER TABLE \"meta\".ducklake_schema ADD COLUMN parent_schema_id BIGINT"
+    );
+    assert!(
+        upgrade
+            .last()
+            .unwrap()
+            .starts_with("CREATE TABLE \"meta\".ducklake_view_column_tag(")
+    );
+}
+
+#[test]
+fn insert_column_lists_are_the_1_0_columns_in_table_order() {
+    for (table, columns) in [
+        ("ducklake_schema", SCHEMA_INSERT_COLUMNS),
+        ("ducklake_data_file", DATA_FILE_INSERT_COLUMNS),
+        ("ducklake_delete_file", DELETE_FILE_INSERT_COLUMNS),
+        (
+            "ducklake_file_column_stats",
+            FILE_COLUMN_STATS_INSERT_COLUMNS,
+        ),
+        (
+            "ducklake_table_column_stats",
+            TABLE_COLUMN_STATS_INSERT_COLUMNS,
+        ),
+    ] {
+        let reference = REFERENCE_CATALOG_TABLES
+            .iter()
+            .find(|candidate| candidate.name == table)
+            .unwrap();
+        assert_eq!(
+            columns.split(", ").collect::<Vec<_>>(),
+            reference
+                .columns
+                .iter()
+                .map(|column| column.name)
+                .collect::<Vec<_>>(),
+            "{table}"
+        );
+    }
+}
+
+#[test]
+fn new_catalog_version_prefers_the_attach_option_then_the_session_default() {
+    let version = |options: DuckLakeCatalogInitOptions| {
+        bootstrap_from_options(&options, Some("data"), "NOW()")
+            .unwrap()
+            .version
+    };
+    assert_eq!(
+        version(DuckLakeCatalogInitOptions::default()),
+        DuckLakeVersion::V1_1
+    );
+    assert_eq!(
+        version(DuckLakeCatalogInitOptions {
+            default_new_catalog_version: Some(DuckLakeVersion::V1_0),
+            ..Default::default()
+        }),
+        DuckLakeVersion::V1_0
+    );
+    assert_eq!(
+        version(DuckLakeCatalogInitOptions {
+            ducklake_version: Some(DuckLakeVersion::V1_1),
+            default_new_catalog_version: Some(DuckLakeVersion::V1_0),
+            ..Default::default()
+        }),
+        DuckLakeVersion::V1_1
+    );
 }
 
 #[test]

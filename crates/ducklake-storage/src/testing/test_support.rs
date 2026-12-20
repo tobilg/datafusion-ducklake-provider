@@ -1,9 +1,16 @@
-use crate::{AppendFile, DeleteFileCommit, InlinedFileDeletionCommit, StorageError};
+#[cfg(any(feature = "sqlite", feature = "quack"))]
+use crate::InlinedFileDeletionCommit;
+#[cfg(any(feature = "sqlite", feature = "duckdb", feature = "postgres"))]
+use crate::StorageError;
+use crate::{AppendFile, DeleteFileCommit};
 use ducklake_catalog::{
-    ColumnId, DataFileId, DeleteFileId, DeleteFormat, DuckLakeType, FileColumnStats,
-    FilePartitionValue, PartitionId, SchemaField, SnapshotId, TableId,
+    ColumnId, DataFileId, DeleteFileId, DeleteFormat, FileColumnStats, FilePartitionValue,
+    PartitionId, SnapshotId, TableId,
 };
+#[cfg(any(feature = "sqlite", feature = "duckdb", feature = "postgres"))]
+use ducklake_catalog::{DuckLakeType, SchemaField};
 
+#[cfg(any(feature = "sqlite", feature = "duckdb", feature = "postgres"))]
 pub(crate) fn assert_snapshot_conflict(
     err: &StorageError,
     expected_operation: &str,
@@ -58,6 +65,7 @@ impl TestAppendFile {
             encryption_key: None,
             mapping_id: None,
             partial_max: None,
+            row_group_count: None,
         }
     }
 }
@@ -83,9 +91,12 @@ pub(crate) fn test_file_column_stats(
         max_value: Some(max_value.to_string()),
         contains_nan: Some(false),
         extra_stats: None,
+        min_is_exact: None,
+        max_is_exact: None,
     }
 }
 
+#[cfg(any(feature = "duckdb", feature = "postgres", feature = "quack"))]
 pub(crate) fn test_file_partition_value(
     data_file_id: i64,
     table_id: TableId,
@@ -129,10 +140,12 @@ impl TestDeleteFile {
             footer_size: self.footer_size,
             partial_max: None,
             overwritten_delete_file_id: self.overwritten_delete_file_id,
+            row_group_count: None,
         }
     }
 }
 
+#[cfg(any(feature = "sqlite", feature = "quack"))]
 pub(crate) fn test_inlined_file_deletion(
     table_id: TableId,
     data_file_id: i64,
@@ -148,6 +161,7 @@ pub(crate) fn test_inlined_file_deletion(
     }
 }
 
+#[cfg(any(feature = "sqlite", feature = "duckdb", feature = "postgres"))]
 pub(crate) fn test_schema_field(
     id: i64,
     name: &str,
@@ -157,6 +171,7 @@ pub(crate) fn test_schema_field(
     test_schema_field_with_children(id, name, type_name, ducklake_type, Vec::new())
 }
 
+#[cfg(any(feature = "sqlite", feature = "duckdb", feature = "postgres"))]
 pub(crate) fn test_schema_field_with_children(
     id: i64,
     name: &str,

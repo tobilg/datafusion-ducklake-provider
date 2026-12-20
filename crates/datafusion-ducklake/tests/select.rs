@@ -62,6 +62,18 @@ use parquet::arrow::{ArrowWriter, arrow_reader::ParquetRecordBatchReaderBuilder}
 use roaring::RoaringBitmap;
 use rusqlite::{Connection, params};
 use tempfile::TempDir;
+
+#[path = "support/catalog_version.rs"]
+mod catalog_version;
+#[path = "support/deletion_vectors.rs"]
+mod deletion_vectors;
+#[path = "support/nested_schema.rs"]
+mod nested_schema;
+#[path = "support/table_bounds.rs"]
+mod table_bounds;
+#[cfg(feature = "variant")]
+#[path = "support/variant.rs"]
+mod variant;
 use uuid::Uuid;
 
 const PARQUET_FIELD_ID_META_KEY: &str = "PARQUET:field_id";
@@ -1087,6 +1099,7 @@ async fn virtual_column_analyzer_hides_virtual_columns_from_wildcard() {
 #[tokio::test]
 async fn insert_into_appends_new_parquet_snapshot() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = register_fixture(&fixture).await;
 
     let inserted = ctx
@@ -3527,6 +3540,7 @@ async fn ducklake_sql_drop_column_rejects_active_sort_expression_column() {
 #[tokio::test]
 async fn ducklake_sql_set_sorted_by_sorts_inserted_parquet_rows_and_reset() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     add_sort_metadata_tables(fixture.catalog_path());
     let ctx = SessionContext::new();
     let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
@@ -3987,6 +4001,7 @@ async fn ducklake_sql_sorted_by_drop_reset_and_rename_preserve_sort_keys() {
 #[tokio::test]
 async fn merge_adjacent_files_sorts_output_by_current_sort_order() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     add_sort_metadata_tables(fixture.catalog_path());
     let ctx = SessionContext::new();
     let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
@@ -4058,6 +4073,7 @@ async fn merge_adjacent_files_sorts_output_by_current_sort_order() {
 #[tokio::test]
 async fn sorted_maintenance_uses_renamed_sort_keys() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     add_sort_metadata_tables(fixture.catalog_path());
     let ctx = SessionContext::new();
     let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
@@ -4163,7 +4179,8 @@ async fn sorted_maintenance_uses_renamed_sort_keys() {
 
     let conn = Connection::open(fixture.catalog_path()).unwrap();
     conn.execute(
-        "INSERT INTO ducklake_metadata VALUES ('data_inlining_row_limit', '100', NULL, NULL)",
+        "UPDATE ducklake_metadata SET value = '100' \
+         WHERE key = 'data_inlining_row_limit' AND scope IS NULL",
         [],
     )
     .unwrap();
@@ -4245,6 +4262,7 @@ async fn sorted_maintenance_uses_renamed_sort_keys() {
 #[tokio::test]
 async fn sorted_expression_maintenance_uses_current_expression_metadata() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     add_sort_metadata_tables(fixture.catalog_path());
     let ctx = SessionContext::new();
     let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
@@ -4477,7 +4495,8 @@ async fn sorted_expression_maintenance_uses_current_expression_metadata() {
 
     let conn = Connection::open(fixture.catalog_path()).unwrap();
     conn.execute(
-        "INSERT INTO ducklake_metadata VALUES ('data_inlining_row_limit', '100', NULL, NULL)",
+        "UPDATE ducklake_metadata SET value = '100' \
+         WHERE key = 'data_inlining_row_limit' AND scope IS NULL",
         [],
     )
     .unwrap();
@@ -5273,6 +5292,7 @@ async fn sorted_transaction_schema_and_identifier_lifecycle_match_upstream_shape
 #[tokio::test]
 async fn sorted_identifier_and_transaction_maintenance_match_upstream_shapes() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     add_sort_metadata_tables(fixture.catalog_path());
     add_basic_table_column_stats(fixture.catalog_path());
     let ctx = SessionContext::new_with_config(SessionConfig::new().with_information_schema(true));
@@ -5513,7 +5533,8 @@ async fn sorted_identifier_and_transaction_maintenance_match_upstream_shapes() {
 
     let conn = Connection::open(fixture.catalog_path()).unwrap();
     conn.execute(
-        "INSERT INTO ducklake_metadata VALUES ('data_inlining_row_limit', '100', NULL, NULL)",
+        "UPDATE ducklake_metadata SET value = '100' \
+         WHERE key = 'data_inlining_row_limit' AND scope IS NULL",
         [],
     )
     .unwrap();
@@ -6129,6 +6150,7 @@ async fn ducklake_sql_partitioned_by_idempotency_updates_metadata() {
 #[tokio::test]
 async fn ducklake_sql_set_partitioned_by_nested_struct_child_updates_metadata_and_appends() {
     let fixture = NestedPartitionAppendFixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = SessionContext::new();
     let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
     let table = DuckLakeTable::try_new(backend, "main", "nested_partition_append", None)
@@ -6313,6 +6335,7 @@ async fn insert_into_rejects_nested_map_not_null_value_without_catalog_changes()
 #[tokio::test]
 async fn concurrent_insert_into_retries_append_snapshot_conflict() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = register_fixture(&fixture).await;
 
     let left = async {
@@ -6375,6 +6398,7 @@ async fn concurrent_insert_into_retries_append_snapshot_conflict() {
 #[tokio::test]
 async fn concurrent_updates_retry_snapshot_conflict() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = register_fixture(&fixture).await;
 
     let left = async {
@@ -6560,6 +6584,7 @@ async fn concurrent_partitioned_deletes_retry_without_file_level_false_conflicts
 #[tokio::test]
 async fn insert_into_uses_table_stats_next_row_id_without_column_stats() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let conn = Connection::open(fixture.catalog_path()).unwrap();
     conn.execute("DELETE FROM ducklake_data_file", []).unwrap();
     conn.execute("DELETE FROM ducklake_file_column_stats", [])
@@ -6643,6 +6668,7 @@ async fn insert_into_uses_table_stats_next_row_id_without_column_stats() {
 #[tokio::test]
 async fn merge_adjacent_files_compacts_latest_files_after_expiring_old_snapshots() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = register_fixture(&fixture).await;
 
     ctx.sql("INSERT INTO numbers VALUES (4, 'delta')")
@@ -6749,6 +6775,7 @@ async fn merge_adjacent_files_compacts_latest_files_after_expiring_old_snapshots
 #[tokio::test]
 async fn merge_adjacent_files_writes_partial_file_for_retained_snapshots() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = register_fixture(&fixture).await;
 
     ctx.sql("INSERT INTO numbers VALUES (4, 'delta')")
@@ -6827,6 +6854,7 @@ async fn merge_adjacent_files_writes_partial_file_for_retained_snapshots() {
 #[tokio::test]
 async fn merge_adjacent_files_preserves_snapshot_ids_from_partial_sources() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = register_fixture(&fixture).await;
 
     ctx.sql("INSERT INTO numbers VALUES (4, 'delta')")
@@ -6932,6 +6960,7 @@ async fn merge_adjacent_files_preserves_snapshot_ids_from_partial_sources() {
 #[tokio::test]
 async fn merge_adjacent_files_preserves_adjacent_row_ids_across_chained_compaction() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let conn = Connection::open(fixture.catalog_path()).unwrap();
     conn.execute(
         "UPDATE ducklake_data_file SET row_id_start = 0 WHERE data_file_id = 1",
@@ -7034,6 +7063,7 @@ async fn merge_adjacent_files_preserves_adjacent_row_ids_across_chained_compacti
 #[tokio::test]
 async fn merge_adjacent_files_respects_target_size_grouping() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = register_fixture(&fixture).await;
 
     ctx.sql("INSERT INTO numbers VALUES (4, 'delta')")
@@ -7155,6 +7185,7 @@ async fn merge_adjacent_files_respects_target_size_grouping() {
 #[tokio::test]
 async fn merge_adjacent_files_compacts_tiered_size_bands() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = register_fixture(&fixture).await;
 
     for id in 4..=20 {
@@ -7240,6 +7271,7 @@ async fn merge_adjacent_files_compacts_tiered_size_bands() {
 #[tokio::test]
 async fn merge_adjacent_files_compacts_after_unrelated_schema_version_bumps() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let conn = Connection::open(fixture.catalog_path()).unwrap();
     conn.execute_batch(
         r#"
@@ -7784,6 +7816,7 @@ async fn merge_adjacent_files_compacts_across_alter_table_intervals() {
 #[tokio::test]
 async fn rewrite_data_files_handles_fully_deleted_file_without_replacement() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     create_scheduled_file_deletion_table(fixture.catalog_path());
     let ctx = register_fixture(&fixture).await;
 
@@ -7843,6 +7876,7 @@ async fn rewrite_data_files_handles_fully_deleted_file_without_replacement() {
 #[tokio::test]
 async fn rewrite_data_files_replaces_partially_deleted_file_after_merge() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     create_scheduled_file_deletion_table(fixture.catalog_path());
     let ctx = register_fixture(&fixture).await;
 
@@ -8003,6 +8037,7 @@ async fn rewrite_data_files_replaces_partially_deleted_file_after_merge() {
 #[tokio::test]
 async fn rewrite_data_files_explicit_table_honors_auto_compact_scope() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     create_scheduled_file_deletion_table(fixture.catalog_path());
     let ctx = register_fixture(&fixture).await;
 
@@ -8061,6 +8096,7 @@ async fn rewrite_data_files_explicit_table_honors_auto_compact_scope() {
 #[tokio::test]
 async fn rewrite_data_files_uses_scoped_rewrite_delete_threshold_metadata_option() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     create_scheduled_file_deletion_table(fixture.catalog_path());
     let ctx = register_fixture(&fixture).await;
 
@@ -8145,6 +8181,7 @@ async fn rewrite_data_files_rejects_invalid_rewrite_delete_threshold_metadata_op
 #[tokio::test]
 async fn merge_adjacent_files_session_target_overrides_metadata_target() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = SessionContext::new();
     register_ducklake_config_options(&ctx);
     let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
@@ -8228,6 +8265,7 @@ async fn merge_adjacent_files_session_target_overrides_metadata_target() {
 #[tokio::test]
 async fn merge_adjacent_files_respects_size_filters() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = register_fixture(&fixture).await;
 
     ctx.sql("INSERT INTO numbers VALUES (4, 'delta')")
@@ -8334,6 +8372,7 @@ async fn merge_adjacent_files_rejects_invalid_options() {
 #[tokio::test]
 async fn merge_adjacent_files_respects_max_compacted_files() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = register_fixture(&fixture).await;
 
     ctx.sql("INSERT INTO numbers VALUES (4, 'delta')")
@@ -8399,6 +8438,7 @@ async fn merge_adjacent_files_respects_max_compacted_files() {
 #[tokio::test]
 async fn merge_adjacent_files_compacts_files_with_positional_deletes() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = register_fixture(&fixture).await;
 
     ctx.sql("INSERT INTO numbers VALUES (4, 'delta')")
@@ -8480,6 +8520,7 @@ async fn merge_adjacent_files_compacts_files_with_positional_deletes() {
 #[tokio::test]
 async fn merge_adjacent_files_skips_fully_deleted_source_file_rows() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = register_fixture(&fixture).await;
 
     ctx.sql("DELETE FROM numbers")
@@ -8807,6 +8848,70 @@ async fn create_table_as_session_limit_zero_writes_parquet() {
     assert_eq!(
         ducklake_i32_rows(&ctx, "SELECT id FROM lake.main.ctas_file ORDER BY id").await,
         vec![0, 1, 2]
+    );
+}
+
+/// With no stored `data_inlining_row_limit`, inserts fall back to the session
+/// default of 10 rows, as in DuckDB, and a session default of 0 turns
+/// inlining off.
+#[tokio::test]
+async fn insert_into_without_stored_limit_uses_session_default() {
+    let fixture = Fixture::new();
+    let ctx = DuckLakeSessionContext::new();
+    let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
+    register_ducklake_catalog(&ctx, "lake", backend)
+        .await
+        .unwrap();
+    let conn = Connection::open(fixture.catalog_path()).unwrap();
+    let table_id = sqlite_table_id(&conn, "numbers");
+    let files_before = sqlite_data_file_count(&conn, table_id);
+    drop(conn);
+    let insert_rows = |rows: usize| {
+        let ctx = ctx.clone();
+        async move {
+            ctx.sql(&format!(
+                "INSERT INTO lake.main.numbers \
+                 SELECT CAST(i AS INT), 'row' FROM range({rows}) AS t(i)"
+            ))
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        }
+    };
+
+    insert_rows(10).await;
+    let conn = Connection::open(fixture.catalog_path()).unwrap();
+    assert_eq!(sqlite_data_file_count(&conn, table_id), files_before);
+    assert_eq!(active_inlined_rows_for_table(&conn, table_id), 10);
+    drop(conn);
+
+    insert_rows(11).await;
+    let conn = Connection::open(fixture.catalog_path()).unwrap();
+    assert_eq!(sqlite_data_file_count(&conn, table_id), files_before + 1);
+    assert_eq!(active_inlined_rows_for_table(&conn, table_id), 10);
+    drop(conn);
+
+    ctx.sql("SET ducklake.default_data_inlining_row_limit = 0")
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    insert_rows(1).await;
+    let conn = Connection::open(fixture.catalog_path()).unwrap();
+    assert_eq!(sqlite_data_file_count(&conn, table_id), files_before + 2);
+    assert_eq!(active_inlined_rows_for_table(&conn, table_id), 10);
+    drop(conn);
+
+    assert_eq!(
+        ducklake_i32_rows(
+            &ctx,
+            "SELECT CAST(COUNT(*) AS INT) FROM lake.main.numbers WHERE name = 'row'"
+        )
+        .await,
+        vec![22]
     );
 }
 
@@ -9580,6 +9685,7 @@ async fn merge_adjacent_files_preserves_sparse_rowids_for_mixed_large_small_inse
 #[tokio::test]
 async fn merge_adjacent_files_compacts_partial_files() {
     let fixture = PartialFileFixture::new();
+    disable_data_inlining(fixture.catalog_path());
     create_scheduled_file_deletion_table(fixture.catalog_path());
 
     let ctx = SessionContext::new();
@@ -9711,6 +9817,7 @@ async fn merge_adjacent_files_consumes_zero_row_files_without_replacement() {
 #[tokio::test]
 async fn delete_from_writes_positional_delete_snapshot() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = register_fixture(&fixture).await;
 
     let deleted = ctx
@@ -9800,6 +9907,7 @@ async fn delete_from_writes_positional_delete_snapshot() {
 #[tokio::test]
 async fn clean_multi_file_scan_uses_single_grouped_data_source_exec() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = register_fixture(&fixture).await;
 
     ctx.sql("INSERT INTO numbers VALUES (4, 'delta')")
@@ -10005,6 +10113,7 @@ async fn materialized_scan_applies_projection_and_limit() {
 #[tokio::test]
 async fn repeated_delete_snapshots_replace_delete_vectors_and_support_time_travel() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = register_fixture(&fixture).await;
 
     let first_delete = ctx
@@ -10097,6 +10206,7 @@ async fn repeated_delete_snapshots_replace_delete_vectors_and_support_time_trave
 #[tokio::test]
 async fn delete_from_with_deletion_vector_option_writes_puffin_file() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let conn = Connection::open(fixture.catalog_path()).unwrap();
     conn.execute(
         "INSERT INTO ducklake_metadata VALUES ('write_deletion_vectors', 'true', NULL, NULL)",
@@ -10173,6 +10283,7 @@ async fn delete_cleans_up_written_file_when_metadata_commit_fails() {
 #[tokio::test]
 async fn update_writes_data_and_delete_files_in_one_snapshot() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = register_fixture(&fixture).await;
 
     let updated = ctx
@@ -10332,6 +10443,7 @@ async fn update_rejects_not_null_column_nulls_without_catalog_changes() {
 #[tokio::test]
 async fn update_rejects_nested_struct_not_null_child_without_catalog_changes() {
     let fixture = StructAppendStatsFixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = SessionContext::new();
     let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
     let table = DuckLakeTable::try_new(backend, "main", "struct_append_stats", None)
@@ -10545,6 +10657,7 @@ async fn ducklake_sql_delete_using_lowers_joined_source_deletes() {
 #[tokio::test]
 async fn insert_cleans_up_written_file_when_metadata_commit_fails() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let conn = Connection::open(fixture.catalog_path()).unwrap();
     conn.execute_batch(
         "CREATE TRIGGER fail_data_file_insert \
@@ -10577,6 +10690,7 @@ async fn insert_cleans_up_written_file_when_metadata_commit_fails() {
 #[tokio::test]
 async fn update_with_deletion_vector_option_writes_puffin_file() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let conn = Connection::open(fixture.catalog_path()).unwrap();
     conn.execute(
         "INSERT INTO ducklake_metadata VALUES ('write_deletion_vectors', 'true', NULL, NULL)",
@@ -10637,6 +10751,7 @@ async fn update_with_deletion_vector_option_writes_puffin_file() {
 #[tokio::test]
 async fn delete_from_merges_existing_delete_file() {
     let fixture = DeleteFileFixture::new_standard();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = SessionContext::new();
     let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
     let table = DuckLakeTable::try_new(backend, "main", "deleted_rows", None)
@@ -10710,6 +10825,7 @@ async fn delete_from_merges_existing_delete_file() {
 #[tokio::test]
 async fn update_merges_existing_delete_file() {
     let fixture = DeleteFileFixture::new_standard();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = SessionContext::new();
     let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
     let table = DuckLakeTable::try_new(backend, "main", "deleted_rows", None)
@@ -10880,6 +10996,7 @@ async fn object_store_data_path_reads_registered_store_files() {
 #[tokio::test]
 async fn insert_into_writes_registered_object_store_file() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let parquet_path = fixture._tmp.path().join("data").join("part-0.parquet");
     let store = move_fixture_files_to_memory_store(
         fixture.catalog_path(),
@@ -11021,6 +11138,7 @@ async fn cleanup_old_files_deletes_registered_object_store_files_and_queue_rows(
 #[tokio::test]
 async fn cleanup_old_files_removes_expired_merge_inputs() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = register_fixture(&fixture).await;
 
     ctx.sql("INSERT INTO numbers VALUES (4, 'delta')")
@@ -12459,6 +12577,7 @@ async fn cleanup_orphan_files_respects_mixed_tracked_paths() {
 #[tokio::test]
 async fn cleanup_orphan_files_preserves_active_files_after_snapshot_expiration() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let data_dir = fixture._tmp.path().join("data");
     add_other_numbers_table(fixture.catalog_path(), &data_dir);
     create_scheduled_file_deletion_table(fixture.catalog_path());
@@ -12536,6 +12655,7 @@ async fn cleanup_orphan_files_preserves_active_files_after_snapshot_expiration()
 #[tokio::test]
 async fn delete_from_writes_registered_object_store_delete_file() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let parquet_path = fixture._tmp.path().join("data").join("part-0.parquet");
     let store = move_fixture_files_to_memory_store(
         fixture.catalog_path(),
@@ -12592,6 +12712,7 @@ async fn delete_from_writes_registered_object_store_delete_file() {
 #[tokio::test]
 async fn delete_metadata_reads_deleted_table_without_object_store_head_requests() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let parquet_path = fixture._tmp.path().join("data").join("part-0.parquet");
     let store = move_fixture_files_to_memory_store(
         fixture.catalog_path(),
@@ -12691,6 +12812,7 @@ async fn delete_metadata_reads_deleted_table_without_object_store_head_requests(
 #[tokio::test]
 async fn update_writes_registered_object_store_data_and_delete_files() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let parquet_path = fixture._tmp.path().join("data").join("part-0.parquet");
     let store = move_fixture_files_to_memory_store(
         fixture.catalog_path(),
@@ -12837,7 +12959,7 @@ fn assert_unsupported_catalog_version_error(err: &impl fmt::Display) {
     let rendered = err.to_string();
     assert!(
         rendered.contains("unsupported DuckLake catalog version 2.0")
-            && rendered.contains("supported version is 1.0"),
+            && rendered.contains("supported versions are 1.0, 1.1"),
         "{rendered}"
     );
 }
@@ -13022,7 +13144,7 @@ async fn unsupported_catalog_column_types_fail_closed() {
     let err = table.scan(&state, None, &[], None).await.unwrap_err();
     assert!(
         err.to_string()
-            .contains("DuckLake variant reads for column id require Parquet variant decoding"),
+            .contains("schema wants variant (not a legal promotion)"),
         "{err}"
     );
 
@@ -13043,19 +13165,11 @@ async fn unsupported_catalog_column_types_fail_closed() {
     let fixture = NestedPartitionPruningFixture::new();
     set_catalog_column_type(fixture.catalog_path(), "a", "variant");
 
+    // A variant inside a struct is a supported column type.
     let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
-    let table = DuckLakeTable::try_new(backend, "main", "nested_partitioned", None)
+    DuckLakeTable::try_new(backend, "main", "nested_partitioned", None)
         .await
         .unwrap();
-    let ctx = SessionContext::new();
-    let state = ctx.state();
-    let err = table.scan(&state, None, &[], None).await.unwrap_err();
-
-    assert!(
-        err.to_string()
-            .contains("DuckLake variant reads for column s.a require Parquet variant decoding"),
-        "{err}"
-    );
 }
 
 #[tokio::test]
@@ -14986,6 +15100,7 @@ async fn ducklake_sql_sqlite_transaction_rolls_back_update_files() {
 #[tokio::test]
 async fn ducklake_sql_sqlite_transaction_commits_repeated_deletes_as_one_delete_file() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = SessionContext::new_with_config(SessionConfig::new().with_information_schema(true));
     let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
     register_ducklake_catalog(&ctx, "lake", backend)
@@ -15850,6 +15965,7 @@ async fn ducklake_sql_sqlite_transaction_repeated_partitioning_uses_final_table_
 #[tokio::test]
 async fn ducklake_sql_sqlite_transaction_drop_cleans_created_table_files_before_commit() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = SessionContext::new_with_config(SessionConfig::new().with_information_schema(true));
     let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
     register_ducklake_catalog(&ctx, "lake", backend)
@@ -15904,6 +16020,7 @@ async fn ducklake_sql_sqlite_transaction_drop_cleans_created_table_files_before_
 #[tokio::test]
 async fn ducklake_sql_sqlite_transaction_drop_cleans_created_data_and_delete_files_before_commit() {
     let fixture = Fixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = SessionContext::new_with_config(SessionConfig::new().with_information_schema(true));
     let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
     register_ducklake_catalog(&ctx, "lake", backend)
@@ -17898,6 +18015,7 @@ async fn table_factory_minio_appends_object_store_url() {
     };
 
     let fixture = MinioDuckLakeFixture::new(&minio).await;
+    disable_data_inlining(&fixture.catalog_path);
     let ctx = SessionContext::new();
     let factory = DuckLakeTableFactory;
     let cmd = fixture.create_table_command(&minio, "numbers_minio_append");
@@ -17968,6 +18086,7 @@ async fn table_factory_minio_deletes_object_store_url() {
     };
 
     let fixture = MinioDuckLakeFixture::new(&minio).await;
+    disable_data_inlining(&fixture.catalog_path);
     let ctx = SessionContext::new();
     let factory = DuckLakeTableFactory;
     let cmd = fixture.create_table_command(&minio, "numbers_minio_delete");
@@ -18030,6 +18149,7 @@ async fn table_factory_minio_expire_snapshots_cleans_data_and_delete_objects() {
     };
 
     let fixture = MinioDuckLakeFixture::new(&minio).await;
+    disable_data_inlining(&fixture.catalog_path);
     let ctx = SessionContext::new();
     let factory = DuckLakeTableFactory;
     let table_ref = "numbers_minio_expire_cleanup";
@@ -18131,6 +18251,7 @@ async fn table_factory_minio_drop_table_expire_snapshots_cleans_data_and_delete_
     };
 
     let fixture = MinioDuckLakeFixture::new(&minio).await;
+    disable_data_inlining(&fixture.catalog_path);
     let ctx = SessionContext::new();
     let factory = DuckLakeTableFactory;
     let table_ref = "numbers_minio_drop_expire_cleanup";
@@ -18224,6 +18345,7 @@ async fn table_factory_minio_updates_object_store_url() {
     };
 
     let fixture = MinioDuckLakeFixture::new(&minio).await;
+    disable_data_inlining(&fixture.catalog_path);
     let ctx = SessionContext::new();
     let factory = DuckLakeTableFactory;
     let cmd = fixture.create_table_command(&minio, "numbers_minio_update");
@@ -18301,6 +18423,7 @@ async fn table_factory_minio_rewrite_data_files_object_store_url() {
     };
 
     let fixture = MinioDuckLakeFixture::new(&minio).await;
+    disable_data_inlining(&fixture.catalog_path);
     let ctx = SessionContext::new();
     let factory = DuckLakeTableFactory;
     let cmd = fixture.create_table_command(&minio, "numbers_minio_rewrite");
@@ -18390,6 +18513,7 @@ async fn table_factory_minio_rewrite_data_files_removes_fully_deleted_file() {
     };
 
     let fixture = MinioDuckLakeFixture::new(&minio).await;
+    disable_data_inlining(&fixture.catalog_path);
     let ctx = SessionContext::new();
     let factory = DuckLakeTableFactory;
     let table_ref = "numbers_minio_rewrite_empty";
@@ -18492,6 +18616,7 @@ async fn table_factory_minio_rewrite_data_files_partitions_object_store_url() {
     };
 
     let fixture = MinioDuckLakeFixture::new(&minio).await;
+    disable_data_inlining(&fixture.catalog_path);
     add_partition_metadata_tables(&fixture.catalog_path);
     let ctx = SessionContext::new();
     let factory = DuckLakeTableFactory;
@@ -18674,6 +18799,7 @@ async fn table_factory_minio_merge_adjacent_files_partitions_and_cleans_sources(
     };
 
     let fixture = MinioDuckLakeFixture::new(&minio).await;
+    disable_data_inlining(&fixture.catalog_path);
     add_partition_metadata_tables(&fixture.catalog_path);
     {
         let conn = Connection::open(&fixture.catalog_path).unwrap();
@@ -18829,6 +18955,7 @@ async fn table_factory_minio_merge_adjacent_files_applies_deletes_and_cleans_sou
     };
 
     let fixture = MinioDuckLakeFixture::new(&minio).await;
+    disable_data_inlining(&fixture.catalog_path);
     let ctx = SessionContext::new();
     let factory = DuckLakeTableFactory;
     let table_ref = "numbers_minio_delete_compact";
@@ -19071,6 +19198,7 @@ async fn table_factory_minio_merge_adjacent_files_writes_partial_file_and_cleans
     };
 
     let fixture = MinioDuckLakeFixture::new(&minio).await;
+    disable_data_inlining(&fixture.catalog_path);
     let ctx = SessionContext::new();
     let factory = DuckLakeTableFactory;
     let table_ref = "numbers_minio_partial_compact";
@@ -19233,6 +19361,7 @@ async fn table_factory_minio_rewrite_data_files_replaces_partial_file() {
     };
 
     let fixture = MinioDuckLakeFixture::new(&minio).await;
+    disable_data_inlining(&fixture.catalog_path);
     let ctx = SessionContext::new();
     let factory = DuckLakeTableFactory;
     let table_ref = "numbers_minio_partial_rewrite";
@@ -19988,6 +20117,7 @@ async fn table_column_stats_pruning_handles_variant_extra_stats() {
 #[tokio::test]
 async fn stats_pruning_accepts_spec_boolean_stats_and_append_writes_them() {
     let fixture = BooleanStatsAppendFixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = SessionContext::new();
     let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
     let table = DuckLakeTable::try_new(backend, "main", "bool_stats", None)
@@ -20020,6 +20150,7 @@ async fn stats_pruning_accepts_spec_boolean_stats_and_append_writes_them() {
 #[tokio::test]
 async fn insert_into_writes_struct_leaf_stats_used_for_pruning() {
     let fixture = StructAppendStatsFixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = SessionContext::new();
     let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
     let table = Arc::new(
@@ -20064,10 +20195,8 @@ async fn insert_into_writes_struct_leaf_stats_used_for_pruning() {
     };
     assert_eq!(
         appended_stats,
-        vec![
-            (2, Some(3), Some(0), None, None),
-            (3, Some(2), Some(1), Some("10".into()), Some("30".into())),
-        ]
+        // Like DuckDB, the struct column has no stats of its own.
+        vec![(3, Some(2), Some(1), Some("10".into()), Some("30".into()))]
     );
 
     let data_path: String = conn
@@ -20101,6 +20230,7 @@ async fn insert_into_writes_struct_leaf_stats_used_for_pruning() {
 #[tokio::test]
 async fn insert_into_writes_list_element_stats_used_for_pruning() {
     let fixture = ListAppendStatsFixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = SessionContext::new();
     let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
     let table = Arc::new(
@@ -20124,10 +20254,8 @@ async fn insert_into_writes_list_element_stats_used_for_pruning() {
     let appended_stats = file_stats_rows(&conn, 10);
     assert_eq!(
         appended_stats,
-        vec![
-            (1, Some(2), Some(0), None, None),
-            (2, Some(2), Some(1), Some("10".into()), Some("30".into())),
-        ]
+        // Like DuckDB, the list column has no stats of its own.
+        vec![(2, Some(2), Some(1), Some("10".into()), Some("30".into()))]
     );
     remove_appended_file(&conn);
 
@@ -20149,6 +20277,7 @@ async fn insert_into_writes_list_element_stats_used_for_pruning() {
 #[tokio::test]
 async fn insert_into_writes_map_child_stats_used_for_pruning() {
     let fixture = MapAppendStatsFixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = SessionContext::new();
     let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
     let table = Arc::new(
@@ -20172,8 +20301,8 @@ async fn insert_into_writes_map_child_stats_used_for_pruning() {
     let appended_stats = file_stats_rows(&conn, 10);
     assert_eq!(
         appended_stats,
+        // Like DuckDB, the map column has no stats of its own.
         vec![
-            (1, Some(2), Some(0), None, None),
             (2, Some(3), Some(0), Some("a".into()), Some("c".into())),
             (3, Some(2), Some(1), Some("10".into()), Some("30".into())),
         ]
@@ -20195,6 +20324,7 @@ async fn insert_into_writes_map_child_stats_used_for_pruning() {
 #[tokio::test]
 async fn insert_into_writes_date_timestamp_stats_used_for_pruning() {
     let fixture = TypedPruningFixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = SessionContext::new();
     let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
     let table = DuckLakeTable::try_new(backend, "main", "typed_pruned", None)
@@ -20286,6 +20416,7 @@ async fn insert_into_writes_date_timestamp_stats_used_for_pruning() {
 #[tokio::test]
 async fn insert_into_writes_time_stats_used_for_pruning() {
     let fixture = TimeStatsAppendFixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = SessionContext::new();
     let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
     let table = DuckLakeTable::try_new(backend, "main", "time_stats", None)
@@ -20347,6 +20478,7 @@ async fn insert_into_writes_time_stats_used_for_pruning() {
 #[tokio::test]
 async fn insert_into_writes_binary_uuid_stats_used_for_pruning() {
     let fixture = BinaryStatsAppendFixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = SessionContext::new();
     let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
     let table = DuckLakeTable::try_new(backend, "main", "binary_stats", None)
@@ -20437,8 +20569,10 @@ async fn insert_into_writes_binary_uuid_stats_used_for_pruning() {
     assert!(uuid_batches.iter().all(|batch| batch.num_rows() == 0));
 }
 
+/// Plain binary is not a variant: the insert is refused before any file is
+/// written.
 #[tokio::test]
-async fn insert_into_variant_table_fails_before_writing_plain_binary_parquet() {
+async fn insert_into_variant_table_refuses_plain_binary_values() {
     let fixture = VariantAppendUnsupportedFixture::new();
     let ctx = SessionContext::new();
     let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
@@ -20449,17 +20583,16 @@ async fn insert_into_variant_table_fails_before_writing_plain_binary_parquet() {
         .unwrap();
     register_variant_binary_source(&ctx);
 
-    let err = ctx
+    let err = match ctx
         .sql("INSERT INTO variant_append_unsupported SELECT v FROM variant_binary_source")
         .await
-        .unwrap()
-        .collect()
-        .await
-        .unwrap_err();
+    {
+        Ok(frame) => frame.collect().await.unwrap_err(),
+        Err(err) => err,
+    };
     assert!(
-        err.to_string().contains(
-            "DuckLake append writes for variant column v require Parquet variant encoding"
-        ),
+        err.to_string()
+            .contains("Cannot automatically convert Binary to Struct"),
         "{err}"
     );
 
@@ -20849,6 +20982,7 @@ async fn insert_into_writes_map_geometry_extra_stats() {
 #[tokio::test]
 async fn insert_into_omits_128_bit_integer_min_max_stats() {
     let fixture = WideIntegerStatsAppendFixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = SessionContext::new();
     let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
     let table = DuckLakeTable::try_new(backend, "main", "wide_integer_stats", None)
@@ -20895,6 +21029,7 @@ async fn insert_into_omits_128_bit_integer_min_max_stats() {
 #[tokio::test]
 async fn insert_into_writes_wide_decimal_stats_used_for_pruning() {
     let fixture = WideDecimalStatsAppendFixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = SessionContext::new();
     let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
     let table = DuckLakeTable::try_new(backend, "main", "wide_decimal_stats", None)
@@ -21114,6 +21249,7 @@ async fn identity_partition_pruning_handles_is_null_predicates() {
 #[tokio::test]
 async fn insert_into_partitioned_table_writes_partition_value() {
     let fixture = PartitionPruningFixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = SessionContext::new();
     let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
     let table = DuckLakeTable::try_new(backend, "main", "partitioned", None)
@@ -21159,6 +21295,7 @@ async fn insert_into_partitioned_table_writes_partition_value() {
 #[tokio::test]
 async fn insert_into_partitioned_table_writes_nested_identity_partition_value() {
     let fixture = NestedPartitionAppendFixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = SessionContext::new();
     let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
     let table = DuckLakeTable::try_new(backend, "main", "nested_partition_append", None)
@@ -21202,6 +21339,7 @@ async fn insert_into_partitioned_table_writes_nested_identity_partition_value() 
 #[tokio::test]
 async fn insert_into_partitioned_table_honors_target_file_size() {
     let fixture = PartitionPruningFixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let conn = Connection::open(fixture.catalog_path()).unwrap();
     conn.execute(
         "INSERT INTO ducklake_metadata VALUES ('target_file_size', '1B', NULL, NULL)",
@@ -21264,6 +21402,7 @@ async fn insert_into_partitioned_table_honors_target_file_size() {
 #[tokio::test]
 async fn insert_into_partitioned_table_writes_typed_identity_partition_values() {
     let fixture = TypedIdentityPartitionAppendFixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = SessionContext::new();
     let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
     let table = DuckLakeTable::try_new(backend, "main", "typed_identity_partitioned", None)
@@ -21315,6 +21454,7 @@ async fn insert_into_partitioned_table_writes_typed_identity_partition_values() 
 #[tokio::test]
 async fn insert_into_partitioned_table_splits_mixed_partition_values() {
     let fixture = PartitionPruningFixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = SessionContext::new();
     let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
     let table = DuckLakeTable::try_new(backend, "main", "partitioned", None)
@@ -21384,6 +21524,7 @@ async fn insert_into_partitioned_table_splits_mixed_partition_values() {
 #[tokio::test]
 async fn merge_adjacent_files_compacts_single_partition_table() {
     let fixture = PartitionPruningFixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let conn = Connection::open(fixture.catalog_path()).unwrap();
     conn.execute_batch(
         r#"
@@ -21465,6 +21606,7 @@ async fn merge_adjacent_files_compacts_single_partition_table() {
 #[tokio::test]
 async fn merge_adjacent_files_compacts_multiple_partition_groups() {
     let fixture = PartitionPruningFixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let conn = Connection::open(fixture.catalog_path()).unwrap();
     conn.execute_batch(
         r#"
@@ -21566,6 +21708,7 @@ async fn merge_adjacent_files_compacts_multiple_partition_groups() {
 #[tokio::test]
 async fn merge_adjacent_files_compacts_partitioned_table_with_time_travel_and_rowids() {
     let fixture = PartitionPruningFixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let data_dir = fixture._tmp.path().join("data");
     fs::remove_file(data_dir.join("partition-20.parquet")).unwrap();
     let conn = Connection::open(fixture.catalog_path()).unwrap();
@@ -21689,6 +21832,7 @@ async fn merge_adjacent_files_compacts_partitioned_table_with_time_travel_and_ro
 #[tokio::test]
 async fn merge_adjacent_files_compacts_partitioned_table_with_non_adjacent_rowids() {
     let fixture = PartitionPruningFixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let data_dir = fixture._tmp.path().join("data");
     fs::remove_file(data_dir.join("partition-20.parquet")).unwrap();
     let conn = Connection::open(fixture.catalog_path()).unwrap();
@@ -21841,6 +21985,7 @@ async fn merge_adjacent_files_compacts_partitioned_table_with_non_adjacent_rowid
 #[tokio::test]
 async fn merge_adjacent_files_preserves_hive_partition_paths() {
     let fixture = PartitionPruningFixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let data_dir = fixture._tmp.path().join("data");
     fs::remove_file(data_dir.join("partition-20.parquet")).unwrap();
     let conn = Connection::open(fixture.catalog_path()).unwrap();
@@ -21945,6 +22090,7 @@ async fn merge_adjacent_files_preserves_hive_partition_paths() {
 #[tokio::test]
 async fn merge_adjacent_files_respects_max_compacted_files_for_partition_groups() {
     let fixture = PartitionPruningFixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let conn = Connection::open(fixture.catalog_path()).unwrap();
     conn.execute_batch(
         r#"
@@ -22063,6 +22209,7 @@ async fn calendar_partition_pruning_handles_hour_transform() {
 #[tokio::test]
 async fn insert_into_calendar_partitioned_table_writes_transformed_values() {
     let fixture = CalendarPartitionPruningFixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = SessionContext::new();
     let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
     let table = DuckLakeTable::try_new(backend, "main", "calendar_partitioned", None)
@@ -22307,6 +22454,7 @@ async fn assert_bucket_partition_pruned_filter(
 #[tokio::test]
 async fn insert_into_bucket_partitioned_table_writes_bucket_value() {
     let fixture = BucketPartitionPruningFixture::new_int();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = SessionContext::new();
     let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
     let table = DuckLakeTable::try_new(backend, "main", "bucket_partitioned", None)
@@ -22466,6 +22614,7 @@ async fn assert_bucket_append_partition_value(
     expected_partition_value: &str,
     count_sql: &str,
 ) {
+    disable_data_inlining(fixture.catalog_path());
     let ctx = SessionContext::new();
     let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
     let table = DuckLakeTable::try_new(backend, "main", "bucket_partitioned", None)
@@ -22486,6 +22635,7 @@ async fn assert_bucket_append_partition_value_from_source(
     array: ArrayRef,
     expected_partition_value: &str,
 ) {
+    disable_data_inlining(fixture.catalog_path());
     let ctx = SessionContext::new();
     let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
     let table = DuckLakeTable::try_new(backend, "main", "bucket_partitioned", None)
@@ -22650,6 +22800,7 @@ async fn partial_file_filters_rows_by_snapshot_id() {
 #[tokio::test]
 async fn delete_from_partial_file_writes_visible_positions() {
     let fixture = PartialFileFixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = SessionContext::new();
     let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
     let table = DuckLakeTable::try_new(backend, "main", "partial_rows", None)
@@ -22693,6 +22844,7 @@ async fn delete_from_partial_file_writes_visible_positions() {
 #[tokio::test]
 async fn update_from_partial_file_writes_replacement_rows() {
     let fixture = PartialFileFixture::new();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = SessionContext::new();
     let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
     let table = DuckLakeTable::try_new(backend, "main", "partial_rows", None)
@@ -23255,6 +23407,7 @@ async fn object_store_puffin_delete_vector_removes_deleted_positions() {
 #[tokio::test]
 async fn delete_from_existing_puffin_delete_writes_puffin_replacement() {
     let fixture = DeleteFileFixture::new_puffin();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = SessionContext::new();
     let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
     let table = DuckLakeTable::try_new(backend, "main", "deleted_rows", None)
@@ -23318,6 +23471,7 @@ async fn delete_from_existing_puffin_delete_writes_puffin_replacement() {
 #[tokio::test]
 async fn update_from_existing_puffin_delete_writes_puffin_replacement() {
     let fixture = DeleteFileFixture::new_puffin();
+    disable_data_inlining(fixture.catalog_path());
     let ctx = SessionContext::new();
     let backend = Arc::new(SqliteCatalog::new(fixture.catalog_path()));
     let table = DuckLakeTable::try_new(backend, "main", "deleted_rows", None)
@@ -23792,6 +23946,19 @@ async fn nested_struct_added_child_uses_initial_default() {
         .unwrap();
     assert_eq!(existing.values(), &[10, 20]);
     assert_eq!(added.values(), &[7, 7]);
+}
+
+/// Stores a global `data_inlining_row_limit` of 0, so that even small
+/// inserts, updates and deletes write data and delete files, as in a DuckDB
+/// catalog with inlining turned off.
+fn disable_data_inlining(catalog_path: &std::path::Path) {
+    Connection::open(catalog_path)
+        .unwrap()
+        .execute(
+            "INSERT INTO ducklake_metadata VALUES ('data_inlining_row_limit', '0', NULL, NULL)",
+            [],
+        )
+        .unwrap();
 }
 
 async fn register_fixture(fixture: &Fixture) -> SessionContext {

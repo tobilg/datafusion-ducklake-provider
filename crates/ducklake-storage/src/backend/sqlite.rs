@@ -156,6 +156,40 @@ impl SqliteCatalog {
         comment: Option<String>,
         commit_message: impl Into<String>,
     ) -> Result<SnapshotId> {
+        self.commit_view_comment_on(schema_name, view_name, None, comment, commit_message)
+            .await
+    }
+
+    /// Sets or clears the comment on a column of a view. Needs a DuckLake
+    /// 1.1 catalog.
+    pub async fn commit_view_column_comment(
+        &self,
+        schema_name: impl Into<String>,
+        view_name: impl Into<String>,
+        column_name: impl Into<String>,
+        comment: Option<String>,
+        commit_message: impl Into<String>,
+    ) -> Result<SnapshotId> {
+        self.commit_view_comment_on(
+            schema_name,
+            view_name,
+            Some(column_name.into()),
+            comment,
+            commit_message,
+        )
+        .await
+    }
+
+    /// Comments on the view, or on one of its columns when `column_name` is
+    /// given.
+    async fn commit_view_comment_on(
+        &self,
+        schema_name: impl Into<String>,
+        view_name: impl Into<String>,
+        column_name: Option<String>,
+        comment: Option<String>,
+        commit_message: impl Into<String>,
+    ) -> Result<SnapshotId> {
         let schema_name = schema_name.into();
         let view_name = view_name.into();
         let commit_message = commit_message.into();
@@ -178,6 +212,11 @@ impl SqliteCatalog {
                     "DuckLake catalog does not contain ducklake_tag".into(),
                 ));
             }
+            if column_name.is_some() && !sqlite_table_exists(&tx, "ducklake_view_column_tag")? {
+                return Err(StorageError::Unsupported(
+                    "DuckLake 1.0 does not support COMMENT ON COLUMN for views".into(),
+                ));
+            }
             let latest = run_catalog_query(
                 &tx,
                 &crate::catalog_queries::latest_snapshot_ids(),
@@ -187,34 +226,18 @@ impl SqliteCatalog {
             .next()
             .ok_or_else(|| StorageError::Backend("DuckLake commit found no snapshots".into()))?;
             let snapshot = SnapshotId(latest.snapshot_id);
-            let exact_schema = run_catalog_query(
+            let visible_schemas = run_catalog_query(
                 &tx,
-                &crate::catalog_queries::visible_schema_exact(&schema_name, snapshot),
+                &crate::catalog_queries::visible_schemas(snapshot),
                 crate::embedded_reads::schema_entry,
             )?;
-            let schema = if !exact_schema.is_empty() {
-                crate::catalog_queries::resolve_visible_schema(
-                    &schema_name,
-                    exact_schema,
-                    Vec::new(),
-                )?
-            } else {
-                let case_matches = run_catalog_query(
-                    &tx,
-                    &crate::catalog_queries::visible_schema_case(&schema_name, snapshot),
-                    crate::embedded_reads::schema_entry,
-                )?;
-                crate::catalog_queries::resolve_visible_schema(
-                    &schema_name,
-                    Vec::new(),
-                    case_matches,
-                )?
-            }
-            .ok_or_else(|| {
-                StorageError::Catalog(ducklake_catalog::CatalogError::NotFound(format!(
-                    "schema {schema_name}"
-                )))
-            })?;
+            let schema =
+                crate::catalog_queries::resolve_visible_schema(&schema_name, visible_schemas)?
+                    .ok_or_else(|| {
+                        StorageError::Catalog(ducklake_catalog::CatalogError::NotFound(format!(
+                            "schema {schema_name}"
+                        )))
+                    })?;
             let exact_view = run_catalog_query(
                 &tx,
                 &crate::catalog_queries::visible_view_exact(schema.schema_id, &view_name, snapshot),
@@ -241,14 +264,31 @@ impl SqliteCatalog {
             })?;
 
             let new_snapshot = latest.snapshot_id + 1;
-            execute_catalog_command(
-                &tx,
-                &crate::catalog_queries::close_comment_tag(view.view_id.0, new_snapshot),
-            )?;
-            execute_catalog_command(
-                &tx,
-                &crate::catalog_queries::insert_comment_tag(view.view_id.0, new_snapshot, comment),
-            )?;
+            let (close_tag, insert_tag) = match &column_name {
+                Some(column_name) => (
+                    crate::catalog_queries::close_view_column_comment_tag(
+                        view.view_id.0,
+                        column_name,
+                        new_snapshot,
+                    ),
+                    crate::catalog_queries::insert_view_column_comment_tag(
+                        view.view_id.0,
+                        column_name,
+                        new_snapshot,
+                        comment,
+                    ),
+                ),
+                None => (
+                    crate::catalog_queries::close_comment_tag(view.view_id.0, new_snapshot),
+                    crate::catalog_queries::insert_comment_tag(
+                        view.view_id.0,
+                        new_snapshot,
+                        comment,
+                    ),
+                ),
+            };
+            execute_catalog_command(&tx, &close_tag)?;
+            execute_catalog_command(&tx, &insert_tag)?;
 
             execute_catalog_command(
                 &tx,
@@ -328,12 +368,21 @@ fn sqlite_squash_transaction_snapshots(
     let squashed_partitioning =
         sqlite_plan_squashed_transaction_partitioning(&tx, initial_snapshot, latest_snapshot)?;
     for table in sqlite_transaction_versioned_tables(&tx)? {
-        let begin_sql = format!("UPDATE {table} SET begin_snapshot = ?1 WHERE begin_snapshot > ?2");
+        let SqliteVersionedTable {
+            name,
+            begin_snapshot,
+            end_snapshot,
+        } = table;
+        let begin_sql =
+            format!("UPDATE {name} SET {begin_snapshot} = ?1 WHERE {begin_snapshot} > ?2");
         tx.execute(&begin_sql, params![final_snapshot, initial_snapshot])
             .map_err(sql_err)?;
+        let Some(end_snapshot) = end_snapshot else {
+            continue;
+        };
         let end_sql = format!(
-            "UPDATE {table} SET end_snapshot = ?1 \
-             WHERE end_snapshot IS NOT NULL AND end_snapshot > ?2"
+            "UPDATE {name} SET {end_snapshot} = ?1 \
+             WHERE {end_snapshot} IS NOT NULL AND {end_snapshot} > ?2"
         );
         tx.execute(&end_sql, params![final_snapshot, initial_snapshot])
             .map_err(sql_err)?;
@@ -920,7 +969,22 @@ fn sqlite_transaction_squashed_changes(conn: &Connection, initial_snapshot: i64)
     Ok(changes.join(","))
 }
 
-fn sqlite_transaction_versioned_tables(conn: &Connection) -> Result<Vec<String>> {
+/// A table whose snapshot columns are rewritten when a transaction's
+/// snapshots are squashed into one.
+struct SqliteVersionedTable {
+    name: String,
+    begin_snapshot: &'static str,
+    /// Inlined delete tables record only the snapshot a deletion began in.
+    end_snapshot: Option<&'static str>,
+}
+
+fn sqlite_transaction_versioned_tables(conn: &Connection) -> Result<Vec<SqliteVersionedTable>> {
+    let inlined_columns =
+        crate::inlined_values::inlined_system_columns_from_rows(run_catalog_query(
+            conn,
+            &crate::catalog_queries::global_metadata_value("version"),
+            crate::catalog_queries::opt_string_value,
+        )?)?;
     let mut tables = Vec::new();
     for table in [
         "ducklake_schema",
@@ -934,9 +998,14 @@ fn sqlite_transaction_versioned_tables(conn: &Connection) -> Result<Vec<String>>
         "ducklake_partition_info",
         "ducklake_macro",
         "ducklake_sort_info",
+        "ducklake_view_column_tag",
     ] {
         if sqlite_table_exists(conn, table)? {
-            tables.push(table.to_string());
+            tables.push(SqliteVersionedTable {
+                name: table.to_string(),
+                begin_snapshot: "begin_snapshot",
+                end_snapshot: Some("end_snapshot"),
+            });
         }
     }
 
@@ -950,8 +1019,21 @@ fn sqlite_transaction_versioned_tables(conn: &Connection) -> Result<Vec<String>>
              ORDER BY name",
         )
         .map_err(sql_err)?;
-    let dynamic_tables = collect_rows(&mut stmt, [], |row| row.get::<_, String>(0))?;
-    tables.extend(dynamic_tables);
+    for name in collect_rows(&mut stmt, [], |row| row.get::<_, String>(0))? {
+        tables.push(if name.starts_with("ducklake_inlined_delete_") {
+            SqliteVersionedTable {
+                name,
+                begin_snapshot: "begin_snapshot",
+                end_snapshot: None,
+            }
+        } else {
+            SqliteVersionedTable {
+                name,
+                begin_snapshot: inlined_columns.begin_snapshot,
+                end_snapshot: Some(inlined_columns.end_snapshot),
+            }
+        });
+    }
     Ok(tables)
 }
 
@@ -964,6 +1046,35 @@ fn sqlite_initialize_ducklake(
     tx.execute_batch(&ddl).map_err(sql_err)?;
     tx.commit().map_err(sql_err)?;
     Ok(())
+}
+
+fn sqlite_migrate_to_v1_1(conn: &mut Connection) -> Result<()> {
+    let tx = sqlite_write_transaction(conn)?;
+    crate::catalog_initialization_methods::migrate_to_v1_1_sync(
+        None,
+        |sql| sqlite_migration_rows(&tx, sql),
+        |sql| tx.execute_batch(sql).map_err(sql_err),
+    )?;
+    tx.commit().map_err(sql_err)
+}
+
+/// Runs a migration read query and returns every value as text.
+fn sqlite_migration_rows(
+    conn: &Connection,
+    sql: &str,
+) -> Result<crate::catalog_migration::MigrationRows> {
+    let mut stmt = conn.prepare(sql).map_err(sql_err)?;
+    let mut rows = stmt.query([]).map_err(sql_err)?;
+    let mut result = Vec::new();
+    while let Some(row) = rows.next().map_err(sql_err)? {
+        let width = row.as_ref().column_count();
+        result.push(
+            (0..width)
+                .map(|idx| row.get::<_, Option<String>>(idx).map_err(sql_err))
+                .collect::<Result<Vec<_>>>()?,
+        );
+    }
+    Ok(result)
 }
 
 struct SqliteCommitOps;
@@ -1034,6 +1145,7 @@ impl crate::catalog_initialization_methods::CatalogInitializationExecutor for Sq
             })
         },
         create = |conn, bootstrap| sqlite_initialize_ducklake(conn, &bootstrap),
+        migrate = |conn| sqlite_migrate_to_v1_1(conn),
     );
 }
 

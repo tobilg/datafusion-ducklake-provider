@@ -12,9 +12,31 @@ pub async fn ducklake_sql(ctx: &SessionContext, sql: &str) -> Result<DataFrame> 
         feature = "postgres",
         feature = "quack"
     ))]
+    let rewritten_sql = ducklake_nested_schema_rewrite(ctx, sql);
+    #[cfg(any(
+        feature = "sqlite",
+        feature = "duckdb",
+        feature = "postgres",
+        feature = "quack"
+    ))]
+    let sql = rewritten_sql.as_deref().unwrap_or(sql);
+
+    #[cfg(any(
+        feature = "sqlite",
+        feature = "duckdb",
+        feature = "postgres",
+        feature = "quack"
+    ))]
     if let Some(dataframe) = ducklake_attach_detach_dataframe(ctx, sql).await? {
         return Ok(dataframe);
     }
+
+    #[cfg(any(
+        feature = "sqlite",
+        feature = "duckdb",
+        feature = "postgres",
+        feature = "quack"
+    ))]
 
     #[cfg(feature = "sqlite")]
     if let Some(dataframe) = ducklake_sqlite_transaction_dataframe(ctx, sql).await? {
@@ -25,6 +47,16 @@ pub async fn ducklake_sql(ctx: &SessionContext, sql: &str) -> Result<DataFrame> 
 }
 
 async fn ducklake_sql_without_transaction(ctx: &SessionContext, sql: &str) -> Result<DataFrame> {
+    #[cfg(any(
+        feature = "sqlite",
+        feature = "duckdb",
+        feature = "postgres",
+        feature = "quack"
+    ))]
+    if let Some(dataframe) = ducklake_schema_ddl_dataframe(ctx, sql).await? {
+        return Ok(dataframe);
+    }
+
     let statement = match ctx.state().sql_to_statement(sql, &DFDialect::DuckDB) {
         Ok(statement) => statement,
         Err(_) => {
@@ -90,7 +122,12 @@ async fn ducklake_sql_without_transaction(ctx: &SessionContext, sql: &str) -> Re
     reject_unsupported_constraint_create_table(&statement)?;
 
     match ducklake_setting_sql_action(&statement)? {
-        DuckLakeSqlAction::SetConfig(rewritten_sql) => ctx.sql(&rewritten_sql).await,
+        DuckLakeSqlAction::SetConfig(rewritten_sql) => {
+            // Settings such as the default catalog version are set before the
+            // first ATTACH, which is what otherwise registers the namespace.
+            crate::config::ensure_ducklake_config_options(ctx);
+            ctx.sql(&rewritten_sql).await
+        }
         DuckLakeSqlAction::ResetTargetFileSize => {
             reset_ducklake_target_file_size(ctx)?;
             Ok(empty_dataframe(ctx))

@@ -11,30 +11,31 @@ members = [
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/tobilg/datafusion-ducklake-provider"
-rust-version = "1.94"
+rust-version = "1.95"
 
 [workspace.dependencies]
-arrow = "59.2.0"
-arrow-schema = "59.2.0"
+arrow = "60.2.0"
+arrow-schema = "60.2.0"
 async-trait = "0.1.89"
 bytes = "1.12.0"
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 clap = { version = "4.6.1", features = ["derive"] }
-datafusion = "55.0.0"
-datafusion-datasource = "55.0.0"
-datafusion-sqllogictest = "55.0.0"
-duckdb = { version = "1.10505.0", features = ["bundled"] }
+datafusion = "56.0.0"
+datafusion-datasource = "56.0.0"
+datafusion-sqllogictest = "56.0.0"
+datafusion-variant = "56.0.0"
+duckdb = { version = "1.20001.0", features = ["bundled"] }
 crc32fast = "1.5.0"
 futures-util = "0.3"
-object_store = "0.13.2"
-parquet = "59.2.0"
+object_store = "0.14.3"
+parquet = { version = "60.2.0", features = ["variant_experimental"] }
 reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls"] }
 roaring = "0.11.4"
-rusqlite = { version = "0.40.1", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 rustyline = "17"
 serde_json = "1.0.150"
 sqllogictest = "0.29.1"
-sqlparser = { version = "0.62.0", features = ["visitor"] }
+sqlparser = { version = "0.63.0", features = ["visitor"] }
 thiserror = "2"
 tokio = { version = "1.52", default-features = false, features = ["rt"] }
 tokio-postgres = "0.7"

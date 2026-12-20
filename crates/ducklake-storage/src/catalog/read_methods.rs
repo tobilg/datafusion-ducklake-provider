@@ -16,7 +16,7 @@ macro_rules! catalog_async_method {
     };
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 macro_rules! impl_embedded_async_read_query_executor {
     (impl $ty:ty) => {
         #[async_trait::async_trait]
@@ -46,7 +46,7 @@ macro_rules! impl_embedded_async_read_query_executor {
     };
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 macro_rules! impl_embedded_inlined_read_methods {
     (file_deletion_table_exists_sql = $file_deletion_table_exists_sql:expr) => {
         catalog_async_method! { |this|
@@ -138,7 +138,7 @@ macro_rules! impl_embedded_inlined_read_methods {
     };
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 macro_rules! impl_embedded_inlined_data_reader {
     (
         dialect = $dialect:expr,
@@ -154,7 +154,14 @@ macro_rules! impl_embedded_inlined_data_reader {
             let projection =
                 $crate::inlined_values::inlined_read_projection(schema, |$field| $projection)?;
             let table = $crate::embedded_reads::quote_identifier(table_name);
-            let sql = $crate::inlined_values::read_inlined_data_sql(&table, &projection, "?1");
+            let columns =
+                $crate::inlined_values::inlined_system_columns_from_rows(run_catalog_query(
+                    conn,
+                    &$crate::catalog_queries::global_metadata_value("version"),
+                    $crate::catalog_queries::opt_string_value,
+                )?)?;
+            let sql =
+                $crate::inlined_values::read_inlined_data_sql(columns, &table, &projection, "?1");
 
             $crate::inlined_values::read_inlined_record_batches(schema, $dialect, |columns| {
                 let mut stmt = conn.prepare(&sql).map_err(sql_err)?;
@@ -181,7 +188,14 @@ macro_rules! impl_embedded_inlined_data_reader {
             let projection =
                 $crate::inlined_values::inlined_read_projection(schema, |$field| $projection)?;
             let table = $crate::embedded_reads::quote_identifier(table_name);
+            let columns =
+                $crate::inlined_values::inlined_system_columns_from_rows(run_catalog_query(
+                    conn,
+                    &$crate::catalog_queries::global_metadata_value("version"),
+                    $crate::catalog_queries::opt_string_value,
+                )?)?;
             let sql = $crate::inlined_values::read_inlined_data_with_metadata_sql(
+                columns,
                 &table,
                 &projection,
                 "?1",
@@ -238,12 +252,39 @@ macro_rules! impl_catalog_backend_read_methods_direct {
         }
 
         catalog_async_method! { |this|
+            fn next_column_id(
+                &self,
+                table: ducklake_catalog::TableId,
+            ) -> $crate::Result<ducklake_catalog::ColumnId> {
+                // A catalog without file column statistics is searched by
+                // its columns alone.
+                let max_column_id = match $crate::catalog_async_query_methods::AsyncReadQueryExecutor::run_read_query(this, &$crate::embedded_reads::max_column_id(table, true)).await {
+                    Ok(rows) => rows,
+                    Err(_) => $crate::catalog_async_query_methods::AsyncReadQueryExecutor::run_read_query(this, &$crate::embedded_reads::max_column_id(table, false)).await?,
+                }
+                .into_iter()
+                .next()
+                .unwrap_or(0);
+                let next_catalog_id = $crate::catalog_async_query_methods::AsyncReadQueryExecutor::run_read_query(this, &$crate::embedded_reads::snapshots())
+                    .await?
+                    .iter()
+                    .max_by_key(|snapshot| snapshot.snapshot_id)
+                    .map_or(0, |snapshot| snapshot.next_catalog_id);
+                Ok(ducklake_catalog::ColumnId($crate::catalog_queries::next_column_id(
+                    next_catalog_id,
+                    max_column_id,
+                )))
+            }
+        }
+
+        catalog_async_method! { |this|
             fn schemas_at(
                 &self,
                 snapshot: ducklake_catalog::SnapshotId,
             ) -> $crate::Result<Vec<ducklake_catalog::SchemaEntry>> {
                 $crate::catalog_async_query_methods::AsyncReadQueryExecutor::run_read_query(this, &$crate::embedded_reads::schemas_at(snapshot))
                     .await
+                    .map(ducklake_catalog::qualify_nested_schemas)
             }
         }
 
@@ -451,6 +492,16 @@ macro_rules! impl_catalog_backend_read_methods_direct {
                     )
                     .await?;
                 Ok((column_mapping, entries))
+            }
+        }
+
+        catalog_async_method! { |this|
+            fn inlined_tables_for_table(
+                &self,
+                table: ducklake_catalog::TableId,
+            ) -> $crate::Result<Vec<ducklake_catalog::InlinedDataTableRef>> {
+                $crate::catalog_async_query_methods::AsyncReadQueryExecutor::run_read_query(this, &$crate::embedded_reads::inlined_tables_for_table(table))
+                    .await
             }
         }
 

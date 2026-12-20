@@ -21,13 +21,62 @@ pub use schema::*;
 pub use stats::*;
 pub use types::*;
 
-/// DuckLake catalog format version supported by this implementation.
-pub const SUPPORTED_VERSION: &str = "1.0";
+/// A DuckLake catalog format version this implementation can read and write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DuckLakeVersion {
+    V1_0,
+    V1_1,
+}
+
+impl DuckLakeVersion {
+    /// The newest supported format version. New catalogs use it by default.
+    pub const LATEST: Self = Self::V1_1;
+
+    /// Every supported format version, oldest first.
+    pub const SUPPORTED: [Self; 2] = [Self::V1_0, Self::V1_1];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::V1_0 => "1.0",
+            Self::V1_1 => "1.1",
+        }
+    }
+
+    /// Parses a `ducklake_metadata` version value. Unsupported versions,
+    /// including pre-1.0 and development versions, are rejected.
+    pub fn parse(value: &str) -> Result<Self, CatalogError> {
+        match value.trim() {
+            "1.0" => Ok(Self::V1_0),
+            "1.1" => Ok(Self::V1_1),
+            other => Err(CatalogError::UnsupportedVersion {
+                found: other.to_string(),
+                supported: Self::supported_list(),
+            }),
+        }
+    }
+
+    /// Whether the catalog has the 1.1 metadata layout: the added metadata
+    /// columns, `ducklake_view_column_tag`, and `_ducklake_`-prefixed system
+    /// columns in inlined data tables.
+    pub fn supports_v1_1_metadata(self) -> bool {
+        self >= Self::V1_1
+    }
+
+    pub fn supported_list() -> String {
+        Self::SUPPORTED.map(Self::as_str).join(", ")
+    }
+}
+
+impl std::fmt::Display for DuckLakeVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
 
 /// Errors produced by pure catalog resolution logic.
 #[derive(Debug, thiserror::Error)]
 pub enum CatalogError {
-    #[error("unsupported DuckLake catalog version {found}; supported version is {supported}")]
+    #[error("unsupported DuckLake catalog version {found}; supported versions are {supported}")]
     UnsupportedVersion { found: String, supported: String },
 
     #[error("{0} not found")]

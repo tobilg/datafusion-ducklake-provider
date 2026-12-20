@@ -519,14 +519,11 @@ fn parse_partition_spec(raw: &str) -> Result<DuckLakePartitionSpec> {
     if let Some((function, inner)) = parse_function_call(expr) {
         let function = function.to_ascii_lowercase();
         return match function.as_str() {
-            "year" | "month" | "day" | "hour" => {
-                let transform = match function.as_str() {
-                    "year" => PartitionTransform::Year,
-                    "month" => PartitionTransform::Month,
-                    "day" => PartitionTransform::Day,
-                    "hour" => PartitionTransform::Hour,
-                    _ => unreachable!(),
-                };
+            "year" | "month" | "day" | "hour" | "epoch_year" | "epoch_month" | "epoch_day"
+            | "epoch_hour" => {
+                let transform = PartitionTransform::parse(&function).map_err(|err| {
+                    DataFusionError::Plan(format!("DuckLake partition transform: {err}"))
+                })?;
                 Ok(DuckLakePartitionSpec {
                     column_path: parse_partition_column_path(inner)?,
                     transform,

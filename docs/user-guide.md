@@ -60,8 +60,8 @@ For the default SQLite backend:
 
 ```toml
 [dependencies]
-datafusion-ducklake-provider = { version = "0.2.0" }
-ducklake-storage = { version = "0.2.0" }
+datafusion-ducklake-provider = { version = "0.3.0" }
+ducklake-storage = { version = "0.3.0" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -69,12 +69,12 @@ Select features to match the backends you need:
 
 ```toml
 # SQLite plus S3-compatible object-store access.
-datafusion-ducklake-provider = { version = "0.2.0", features = ["sqlite", "object-store-s3"] }
-ducklake-storage = { version = "0.2.0", features = ["sqlite", "object-store-s3"] }
+datafusion-ducklake-provider = { version = "0.3.0", features = ["sqlite", "object-store-s3"] }
+ducklake-storage = { version = "0.3.0", features = ["sqlite", "object-store-s3"] }
 
 # Remote-only build without SQLite or DuckDB native driver crates.
-datafusion-ducklake-provider = { version = "0.2.0", default-features = false, features = ["remote"] }
-ducklake-storage = { version = "0.2.0", default-features = false, features = ["remote"] }
+datafusion-ducklake-provider = { version = "0.3.0", default-features = false, features = ["remote"] }
+ducklake-storage = { version = "0.3.0", default-features = false, features = ["remote"] }
 ```
 
 `datafusion-ducklake-provider` re-exports its pinned DataFusion dependency as
@@ -123,7 +123,7 @@ DETACH IF EXISTS lake;
 
 Attach options accepted by `datafusion-ducklake-provider` include `DATA_PATH`,
 `OVERRIDE_DATA_PATH`, `CREATE_IF_NOT_EXISTS`, `READ_ONLY`,
-`AUTOMATIC_MIGRATION`, `ENCRYPTED`, `METADATA_SCHEMA`, `METADATA_CATALOG`,
+`DUCKLAKE_VERSION`, `AUTOMATIC_MIGRATION`, `ENCRYPTED`, `METADATA_SCHEMA`, `METADATA_CATALOG`,
 `METADATA_PATH`, `BACKEND`, `TOKEN`/`AUTH_TOKEN`, `SSL`, `BUSY_TIMEOUT`,
 `QUACK_COMMIT_MODE`/`COMMIT_MODE`, `SNAPSHOT_VERSION`, `SNAPSHOT_TIME`,
 `DATA_INLINING_ROW_LIMIT`,
@@ -390,7 +390,7 @@ let backend = backend.with_commit_mode(QuackCommitMode::Server);
 The same setting can be supplied process-wide with
 `DATAFUSION_DUCKLAKE_QUACK_COMMIT_MODE`.
 
-For local testing with DuckDB CLI v1.5.4:
+For local testing with DuckDB CLI v2.0.1:
 
 ```sh
 duckdb -no-init -batch -c "INSTALL quack; LOAD quack; CALL quack_serve('quack:localhost');"
@@ -525,7 +525,8 @@ CALL ducklake_flush_inlined_data('lake');
 ```
 
 Generated columns, primary/unique/foreign-key/check constraints, unsupported
-data-file formats, encrypted files, and unsupported variant writes fail closed.
+data-file formats, encrypted files, and writes of variants inside lists,
+structs or maps fail closed.
 
 To register an existing local Parquet file without rewriting it, use the
 DuckDB-shaped `ducklake_add_data_files` SQL helper through

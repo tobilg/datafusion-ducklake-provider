@@ -42,6 +42,8 @@ pub(crate) struct MaterializeReasons {
     pub(crate) snapshot_filter: bool,
     pub(crate) remap: bool,
     pub(crate) virtual_columns: bool,
+    /// The table has a variant column, which is unshredded on read.
+    pub(crate) variant: bool,
 }
 
 impl MaterializeReasons {
@@ -61,6 +63,9 @@ impl MaterializeReasons {
         }
         if self.virtual_columns {
             labels.push("virtual_columns");
+        }
+        if self.variant {
+            labels.push("variant");
         }
         labels
     }
@@ -98,7 +103,7 @@ impl DuckLakeMaterializeExec {
         projection: Option<Vec<usize>>,
         limit: Option<usize>,
     ) -> Result<Self> {
-        let output_schema = projected_schema(&full_schema, projection.as_ref())?;
+        let output_schema = projected_schema(&full_schema, projection.as_deref())?;
         let properties = Arc::new(PlanProperties::new(
             EquivalenceProperties::new(Arc::clone(&output_schema)),
             Partitioning::UnknownPartitioning(specs.len().max(1)),

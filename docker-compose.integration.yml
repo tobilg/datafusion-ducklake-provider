@@ -17,32 +17,37 @@ services:
       - postgres-data:/var/lib/postgresql/data
 
   minio:
-    image: minio/minio
+    image: cgr.dev/chainguard/minio
     environment:
       MINIO_ROOT_USER: admin
       MINIO_ROOT_PASSWORD: password
+      # For the healthcheck, which runs the image's mc.
+      MC_HOST_local: http://admin:password@localhost:9000
+      MC_CONFIG_DIR: /tmp/.mc
       TZ: UTC
     command: ["server", "/data", "--console-address", ":9001"]
     ports:
       - "9000:9000"
       - "9001:9001"
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
     volumes:
       - minio-data:/data
 
+  # The image has no shell: it creates the bucket once MinIO is healthy and
+  # exits.
   minio-client:
-    image: minio/mc
+    image: cgr.dev/chainguard/minio-client
     depends_on:
-      - minio
-    entrypoint: >
-      /bin/sh -c "
-      until /usr/bin/mc alias set local http://minio:9000 admin password; do
-        echo 'Waiting for MinIO...';
-        sleep 2;
-      done;
-      /usr/bin/mc mb --ignore-existing local/mybucket;
-      echo 'MinIO bucket initialized.';
-      tail -f /dev/null
-      "
+      minio:
+        condition: service_healthy
+    environment:
+      MC_HOST_local: http://admin:password@minio:9000
+      MC_CONFIG_DIR: /tmp/.mc
+    command: ["mb", "--ignore-existing", "local/mybucket"]
 
 volumes:
   postgres-data:

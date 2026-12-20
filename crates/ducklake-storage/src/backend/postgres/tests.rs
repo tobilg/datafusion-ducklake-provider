@@ -466,6 +466,8 @@ fn live_postgres_create_drop_table_commits_ducklake_metadata() {
                     CREATE TABLE {qualified}.ducklake_data_file(data_file_id BIGINT PRIMARY KEY, table_id BIGINT, begin_snapshot BIGINT, end_snapshot BIGINT, file_order BIGINT, path TEXT, path_is_relative BOOLEAN, file_format TEXT, record_count BIGINT, file_size_bytes BIGINT, footer_size BIGINT, row_id_start BIGINT, partition_id BIGINT, encryption_key TEXT, mapping_id BIGINT, partial_max BIGINT);
                     CREATE TABLE {qualified}.ducklake_delete_file(delete_file_id BIGINT PRIMARY KEY, table_id BIGINT, begin_snapshot BIGINT, end_snapshot BIGINT, data_file_id BIGINT, path TEXT, path_is_relative BOOLEAN, format TEXT, delete_count BIGINT, file_size_bytes BIGINT, footer_size BIGINT, encryption_key TEXT, partial_max BIGINT);
                     CREATE TABLE {qualified}.ducklake_inlined_data_tables(table_id BIGINT, table_name TEXT, schema_version BIGINT);
+                    CREATE TABLE {qualified}.ducklake_metadata(key TEXT, value TEXT, scope TEXT, scope_id BIGINT);
+                    INSERT INTO {qualified}.ducklake_metadata VALUES ('version', '1.0', NULL, NULL);
 
                     INSERT INTO {qualified}.ducklake_snapshot VALUES (1, '2026-06-26 00:00:00+00', 1, 10, 20);
                     INSERT INTO {qualified}.ducklake_schema VALUES (1, '550e8400-e29b-41d4-a716-446655440001', 1, NULL, 'main', 'main/', true);
@@ -678,6 +680,8 @@ fn live_postgres_create_drop_schema_commits_ducklake_metadata() {
                     CREATE TABLE {qualified}.ducklake_data_file(data_file_id BIGINT PRIMARY KEY, table_id BIGINT, begin_snapshot BIGINT, end_snapshot BIGINT, file_order BIGINT, path TEXT, path_is_relative BOOLEAN, file_format TEXT, record_count BIGINT, file_size_bytes BIGINT, footer_size BIGINT, row_id_start BIGINT, partition_id BIGINT, encryption_key TEXT, mapping_id BIGINT, partial_max BIGINT);
                     CREATE TABLE {qualified}.ducklake_delete_file(delete_file_id BIGINT PRIMARY KEY, table_id BIGINT, begin_snapshot BIGINT, end_snapshot BIGINT, data_file_id BIGINT, path TEXT, path_is_relative BOOLEAN, format TEXT, delete_count BIGINT, file_size_bytes BIGINT, footer_size BIGINT, encryption_key TEXT, partial_max BIGINT);
                     CREATE TABLE {qualified}.ducklake_inlined_data_tables(table_id BIGINT, table_name TEXT, schema_version BIGINT);
+                    CREATE TABLE {qualified}.ducklake_metadata(key TEXT, value TEXT, scope TEXT, scope_id BIGINT);
+                    INSERT INTO {qualified}.ducklake_metadata VALUES ('version', '1.0', NULL, NULL);
 
                     INSERT INTO {qualified}.ducklake_snapshot VALUES (1, '2026-06-26 00:00:00+00', 1, 10, 20);
                     INSERT INTO {qualified}.ducklake_schema VALUES (1, '550e8400-e29b-41d4-a716-446655440001', 1, NULL, 'main', 'main/', true);
@@ -690,6 +694,7 @@ fn live_postgres_create_drop_schema_commits_ducklake_metadata() {
             let created_schema = backend
                 .commit_create_schema(CreateSchemaCommit {
                     schema_name: "analytics".into(),
+                    parent_schema: None,
                     commit_message: "postgres create schema".into(),
                 })
                 .await
@@ -1639,6 +1644,8 @@ fn live_postgres_create_table_with_files_commits_one_snapshot() {
                             max_value: Some("2".into()),
                             contains_nan: Some(false),
                             extra_stats: None,
+                            min_is_exact: None,
+                            max_is_exact: None,
                         }],
                         variant_stats: Vec::new(),
                         partition_id: None,
@@ -1646,6 +1653,7 @@ fn live_postgres_create_table_with_files_commits_one_snapshot() {
                         encryption_key: None,
                         mapping_id: None,
                         partial_max: None,
+                        row_group_count: None,
                     }],
                 })
                 .await
@@ -1795,6 +1803,8 @@ fn live_postgres_add_column_default_commits_column_and_table_stats() {
                         min_value: Some("hello".into()),
                         max_value: Some("hello".into()),
                         extra_stats: None,
+                        min_is_exact: None,
+                        max_is_exact: None,
                     }],
                     commit_message: "postgres add defaulted column".into(),
                 })
@@ -3215,6 +3225,8 @@ fn live_postgres_merge_adjacent_compaction_replaces_sources_and_schedules_cleanu
                             max_value: Some("3".into()),
                             contains_nan: Some(false),
                             extra_stats: None,
+                            min_is_exact: None,
+                            max_is_exact: None,
                         }],
                         variant_stats: Vec::new(),
                         partition_id: None,
@@ -3222,6 +3234,7 @@ fn live_postgres_merge_adjacent_compaction_replaces_sources_and_schedules_cleanu
                         encryption_key: None,
                         mapping_id: None,
                         partial_max: None,
+                        row_group_count: None,
                     }],
                 })
                 .await
@@ -3328,6 +3341,8 @@ fn live_postgres_rewrite_data_files_closes_sources_without_cleanup() {
                             max_value: Some("3".into()),
                             contains_nan: Some(false),
                             extra_stats: None,
+                            min_is_exact: None,
+                            max_is_exact: None,
                         }],
                         variant_stats: Vec::new(),
                         partition_id: None,
@@ -3335,6 +3350,7 @@ fn live_postgres_rewrite_data_files_closes_sources_without_cleanup() {
                         encryption_key: None,
                         mapping_id: None,
                         partial_max: None,
+                        row_group_count: None,
                     }],
                 })
                 .await
@@ -3461,6 +3477,7 @@ fn live_postgres_materialized_overwrite_schedules_delete_cleanup_with_table_path
                         footer_size: None,
                         partial_max: Some(SnapshotId(1)),
                         overwritten_delete_file_id: Some(DeleteFileId(10)),
+                        row_group_count: None,
                     }],
                     inlined_file_deletions: Vec::new(),
                     inlined_data_appends: Vec::new(),
@@ -3866,6 +3883,8 @@ fn live_postgres_commit_delete_and_table_changes_update_catalog_metadata() {
                     CREATE TABLE {qualified}.ducklake_file_column_stats(data_file_id BIGINT, table_id BIGINT, column_id BIGINT, column_size_bytes BIGINT, value_count BIGINT, null_count BIGINT, min_value TEXT, max_value TEXT, contains_nan BOOLEAN, extra_stats TEXT);
                     CREATE TABLE {qualified}.ducklake_file_partition_value(data_file_id BIGINT, table_id BIGINT, partition_key_index BIGINT, partition_value TEXT);
                     CREATE TABLE {qualified}.ducklake_table_stats(table_id BIGINT, record_count BIGINT, next_row_id BIGINT, file_size_bytes BIGINT);
+                    CREATE TABLE {qualified}.ducklake_metadata(key TEXT, value TEXT, scope TEXT, scope_id BIGINT);
+                    INSERT INTO {qualified}.ducklake_metadata VALUES ('version', '1.0', NULL, NULL);
 
                     INSERT INTO {qualified}.ducklake_snapshot VALUES (1, '2026-06-26 00:00:00+00', 7, 50, 10);
                     INSERT INTO {qualified}.ducklake_data_file VALUES (1, 1, 1, NULL, 1, 'postgres-base.parquet', true, 'parquet', 5, 100, NULL, 0, NULL, NULL, NULL, NULL);
@@ -4347,4 +4366,19 @@ fn scalar_field(name: &str, ducklake_type: DuckLakeType) -> SchemaField {
     let mut field = test_schema_field(1, name, &ducklake_type.to_string(), ducklake_type);
     field.column_order = 0;
     field
+}
+
+#[test]
+fn stats_bounds_with_a_nul_byte_are_stored_as_unknown() {
+    use crate::catalog_queries::CatalogParam;
+    let params = postgres_catalog_params(&[
+        CatalogParam::StatsBound(Some("a\0b".into())),
+        CatalogParam::StatsBound(Some("ab".into())),
+        CatalogParam::StatsBound(None),
+    ]);
+    let rendered = params
+        .iter()
+        .map(|param| format!("{param:?}"))
+        .collect::<Vec<_>>();
+    assert_eq!(rendered, ["None", "Some(\"ab\")", "None"]);
 }

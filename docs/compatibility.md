@@ -28,21 +28,22 @@ backend crate do not depend on DataFusion.
 
 | Crate version | DuckLake format | DataFusion | Arrow / Parquet | object_store | Rust | Status |
 |---|---|---|---|---|---|---|
-| `0.2.0` | `1.0` | `55.0.0` | `59.2.0` | `0.13.2` | `1.94` | Current release line. |
+| `0.3.0` | `1.0`, `1.1` | `56.0.0` | `60.2.0` | `0.14.3` | `1.95` | Current release line; DuckDB `2.0.1` reference. |
+| `0.2.0` | `1.0` | `55.0.0` | `59.2.0` | `0.13.2` | `1.94` | Previous release line. |
 | `0.1.0` | `1.0` | `55.0.0` | `59.2.0` | `0.13.2` | `1.94` | Initial Rust release line; compatibility hardening and drift audits continue. |
 
 Pinned backend and support dependencies:
 
 | Dependency | Version | Used for |
 |---|---|---|
-| `rusqlite` | `0.40.1` with `bundled` | SQLite catalog backend and tests. |
-| `duckdb` crate | `1.10505.0` with `bundled` | DuckDB-file backend and DuckDB-generated fixtures. The crate version encodes the bundled DuckDB version; it is not the same string shown on duckdb.org. |
+| `rusqlite` | `0.44.0` with `bundled` | SQLite catalog backend and tests. |
+| `duckdb` crate | `1.20001.0` with `bundled` | DuckDB-file backend and DuckDB-generated fixtures. The crate version encodes the bundled DuckDB version; it is not the same string shown on duckdb.org. |
 | `tokio-postgres` | `0.7` | Postgres catalog backend. |
 | `reqwest` | `0.12.28` with `rustls-tls` | Client-only Quack HTTP transport. |
 
-`object_store` remains on `0.13.2` because DataFusion `55.0.0` uses the
-`0.13` API in its public runtime and datasource types. Using `0.14` directly
-would introduce a second, type-incompatible object-store API at the provider
+`object_store` is pinned to `0.14.3` because DataFusion `56.0.0` uses the
+`0.14` API in its public runtime and datasource types. Using another
+`object_store` release line directly would introduce a second, type-incompatible object-store API at the provider
 boundary.
 
 ## Catalog Backends
@@ -55,7 +56,7 @@ four catalog families used by the current DuckLake reference ecosystem.
 | SQLite | `sqlite` (default) | Supported with `DATA_PATH` | Supported | Supported | Supported | Supported | Covered by unit, provider, direct replay, and SQLite oracle suites | Bundled SQLite through `rusqlite`; best default for local use and examples. |
 | DuckDB-file | `duckdb` | Supported; defaults data path to `<metadata>.files/` | Supported | Supported | Supported | Supported | Covered by DuckDB-file oracle suites | Uses the bundled `duckdb` crate and is intentionally checked separately because native rebuilds are expensive. |
 | Postgres | `postgres` | Supported with `DATA_PATH` and remote DDL permissions | Supported | Supported | Supported | Supported | Covered by Postgres/MinIO live tests | Remote catalog backend; object-store access is still configured on the DataFusion client side. |
-| Quack | `quack` | Supported with `DATA_PATH` and a DuckDB Quack server that can create metadata objects | Supported | Supported | Supported | Supported | Covered by Quack live tests | Client-only Quack protocol backend. Metadata commits use `auto`, `client`, or `server_required` mode; server-side mode only changes metadata commit execution. |
+| Quack | `quack` | Supported with `DATA_PATH` and a DuckDB Quack server that can create metadata objects | Supported | Supported | Supported | Supported | Covered by Quack live tests | Client-only Quack protocol backend for protocol version 3, which DuckDB `2.0` servers speak. Metadata commits use `auto`, `client`, or `server_required` mode; server-side mode only changes metadata commit execution. |
 
 Feature model:
 
@@ -99,7 +100,7 @@ DuckLake convenience SQL. Normal DataFusion SQL still runs through DataFusion.
 | `ATTACH` / `DETACH` | Supported subset | Explicit `ducklake:duckdb:`, `ducklake:sqlite:`, `ducklake:postgres:`, and `ducklake:quack:` forms are supported when the matching feature is enabled. Secret-backed attach is not supported. |
 | `ducklake_scan` table function | Supported | Supports table/schema arguments and snapshot version/timestamp selectors. |
 | `SELECT` | Supported | Includes projection pushdown, filter pushdown to Parquet, row-level delete application, inlined data reads, and snapshot selectors through provider creation. |
-| Catalog DDL | Supported subset | `CREATE/DROP SCHEMA`, `CREATE TABLE`, CTAS, `DROP TABLE`, `CREATE/DROP VIEW`; view comments are SQLite-only. |
+| Catalog DDL | Supported subset | `CREATE/DROP SCHEMA`, `CREATE TABLE`, CTAS, `DROP TABLE`, `CREATE/DROP VIEW`; nested schemas in `1.1` catalogs; view and view-column comments are SQLite-only. |
 | `INSERT` | Supported | Appends create new DuckLake snapshots on latest, unpinned providers. |
 | `DELETE` | Supported | Row deletes and metadata-only truncate where the table shape permits it. |
 | `UPDATE` | Supported subset | Writes delete metadata plus replacement rows; narrow DuckDB-style joined mutation rewrites are supported when reducible to source key literals. |
@@ -120,16 +121,17 @@ DuckLake convenience SQL. Normal DataFusion SQL still runs through DataFusion.
 |---|---|---|
 | Boolean, integer, float, string | Supported | Covered by unit and oracle tests. |
 | Date, time, timestamp, interval | Supported | Includes inlined-data conversion paths covered by DuckDB-reference tests. |
+| `timestamptz_ns` and `null` (`1.1` catalogs) | Supported subset | Read and written in Parquet files, and read from the inlined data of every catalog backend. Rows written by this provider always go to data files. |
 | Decimal | Supported | Includes Arrow decimal handling; unsupported unsafe conversions fail closed. |
 | UUID and binary/blob | Supported | DuckLake-compatible encoding/decoding paths are covered in storage and Quack tests. |
 | Nested list, struct, and map | Supported subset | Read/write and inlined-data paths exist for documented DuckLake shapes; unsupported type or conversion cases fail closed. |
 | Geometry | Supported subset | Treated as binary-compatible DuckLake data where represented in persisted files; no general spatial SQL runtime is provided. |
-| Delete files and deletion vectors | Supported | Reads apply row-level deletes; writes can produce delete metadata and maintenance can rewrite/compact affected files. |
+| Delete files and deletion vectors | Supported | Includes Puffin files with the deletes of several snapshots (`1.1`). Reads apply row-level deletes; writes can produce delete metadata and maintenance can rewrite/compact affected files. |
 | Partial files and row lineage | Supported | Covered by read-fidelity and oracle tests. Virtual row columns are opt-in through the provider/analyzer APIs. |
 | Inlined data | Supported | Reads, writes, flush, cleanup, and Quack conversion paths are covered by targeted and oracle tests. |
-| Partition metadata | Supported | Partition DDL, metadata persistence, and partition-aware maintenance paths are covered by oracle tests. |
+| Partition metadata | Supported | Partition DDL, metadata persistence, and partition-aware maintenance paths are covered by oracle tests. The `epoch_*` transforms need a `1.1` catalog. |
 | Sort metadata | Supported | Sorted-by metadata and sort-aware write/compaction paths are implemented for documented shapes. |
-| Variant | Not supported | Tables with DuckLake `variant` columns are rejected for scans and writes. |
+| Variant | Supported subset | With the `variant` feature (on by default). Read from Parquet files, shredded or not and also inside lists, structs and maps, and from inlined data of every backend. Top-level variant columns are written to Parquet shredded as DuckDB shreds them, with `ducklake_file_variant_stats` and `extra_stats`, and inlined natively in DuckDB-file and Quack catalogs and as Parquet Variant bytes in SQLite and Postgres `1.1` catalogs. Variants inside lists, structs or maps are inlined but, as in DuckDB, not written to data files. See [known-limitations.md](known-limitations.md#variant). |
 | Encryption | Not supported | Encrypted catalogs and encrypted data/delete files fail closed; no key lookup or decryption is attempted. |
 | Non-Parquet data/delete formats | Not supported | Unsupported file formats fail closed. |
 
@@ -186,8 +188,10 @@ examples together:
 scripts/prepare-release.py X.Y.Z
 ```
 
-Use `--dry-run` to review the planned text changes without modifying the
-worktree. The command rejects an already-dirty worktree unless
+The release notes go under a `## Unreleased` heading, or under an undated
+`## X.Y.Z` heading, at the top of `CHANGELOG.md`; the command dates that
+heading. Use `--dry-run` to review the planned text changes without modifying
+the worktree. The command rejects an already-dirty worktree unless
 `--allow-dirty` is passed. After preparing the release, use this release gate:
 
 1. Re-check the current DataFusion `TableProvider`, `ExecutionPlan`, and
@@ -215,7 +219,7 @@ worktree. The command rejects an already-dirty worktree unless
    `datafusion-ducklake-cli`. Full package verification for the latter three
    requires the lower-level crates to be available in the target registry.
 9. Keep unsupported behavior documented in [known-limitations.md](known-limitations.md),
-   especially fail-closed encryption, variant, secret-backed attach, and Quack
+   especially fail-closed encryption, variant limits, secret-backed attach, and Quack
    protocol caveats.
 
 CI automates step 8 for `v*` tags through the `publish-crates` job after the

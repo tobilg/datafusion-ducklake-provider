@@ -21,7 +21,7 @@ use arrow::datatypes::{
 use arrow::json::ReaderBuilder;
 use arrow::record_batch::RecordBatch;
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, NaiveTime, Timelike, Utc};
-use ducklake_catalog::{DuckLakeType, SchemaField, TableId};
+use ducklake_catalog::{DuckLakeType, DuckLakeVersion, SchemaField, TableId};
 
 pub(crate) use crate::ducklake_sql_string_literal as sql_string_literal;
 use crate::{
@@ -477,6 +477,7 @@ fn inlined_scalar_duckdb_literal(field: &SchemaField, value: InlinedScalarValue)
             | DuckLakeType::TimestampMs
             | DuckLakeType::TimestampUs
             | DuckLakeType::TimestampNs
+            | DuckLakeType::TimestampTzNs
             | DuckLakeType::TimestampTz
             | DuckLakeType::TimeTz
             | DuckLakeType::Interval
@@ -489,8 +490,29 @@ fn inlined_scalar_duckdb_literal(field: &SchemaField, value: InlinedScalarValue)
                 )));
             }
         },
+        // DuckDB writes a variant inside a nested value as blob text.
+        InlinedScalarValue::Bytes(value)
+            if matches!(field.ducklake_type, DuckLakeType::Variant) =>
+        {
+            sql_string_literal(&nested_duckdb_blob_text(&value))
+        }
         InlinedScalarValue::Bytes(value) => sql_string_literal(&hex_encode_bytes(&value)),
     })
+}
+
+/// Bytes as DuckDB renders a BLOB inside a nested value: printable ASCII
+/// as is, every other byte as a `\\xHH` escape. The backslash is doubled
+/// because a nested literal escapes it.
+fn nested_duckdb_blob_text(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len() * 5);
+    for &byte in bytes {
+        if (0x20..=0x7e).contains(&byte) && !matches!(byte, b'\\' | b'\'' | b'"') {
+            text.push(char::from(byte));
+        } else {
+            text.push_str(&format!("\\\\x{byte:02X}"));
+        }
+    }
+    text
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -530,7 +552,12 @@ pub(crate) enum InlinedColumnBuffer {
         values: Vec<Option<i64>>,
         timezone: Option<&'static str>,
     },
-    TimestampNanos(Vec<Option<i64>>),
+    TimestampNanos {
+        values: Vec<Option<i64>>,
+        timezone: Option<&'static str>,
+    },
+    /// A column of the `null` type: only the row count matters.
+    Null(usize),
     Interval(Vec<Option<arrow::datatypes::IntervalMonthDayNano>>),
     Binary(Vec<Option<Vec<u8>>>),
     Uuid(Vec<Option<[u8; 16]>>),
@@ -609,7 +636,7 @@ pub(crate) trait InlinedSqlValueDecoder<V> {
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 macro_rules! impl_inlined_scalar_decoder_methods {
     (
         value = $value:ty,
@@ -642,7 +669,7 @@ macro_rules! impl_inlined_scalar_decoder_methods {
     };
 }
 
-#[cfg(any(feature = "sqlite", test))]
+#[cfg(feature = "sqlite")]
 macro_rules! impl_inlined_scalar_string_decoder_method {
     (
         value = $value:ty,
@@ -676,7 +703,7 @@ impl TextInlinedValueDecoder {
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) enum InlinedSqlScalarRef<'a> {
     Null,
     Boolean(bool),
@@ -689,7 +716,7 @@ pub(crate) enum InlinedSqlScalarRef<'a> {
     Unsupported(String),
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn decode_inlined_scalar_bool(
     value: InlinedSqlScalarRef<'_>,
     backend: &str,
@@ -706,7 +733,7 @@ pub(crate) fn decode_inlined_scalar_bool(
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn decode_inlined_scalar_i64(
     value: InlinedSqlScalarRef<'_>,
     backend: &str,
@@ -727,7 +754,7 @@ pub(crate) fn decode_inlined_scalar_i64(
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn decode_inlined_scalar_u64(
     value: InlinedSqlScalarRef<'_>,
     backend: &str,
@@ -752,7 +779,7 @@ pub(crate) fn decode_inlined_scalar_u64(
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn decode_inlined_scalar_f64(
     value: InlinedSqlScalarRef<'_>,
     backend: &str,
@@ -773,7 +800,7 @@ pub(crate) fn decode_inlined_scalar_f64(
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn decode_inlined_scalar_string(
     value: InlinedSqlScalarRef<'_>,
     backend: &str,
@@ -792,7 +819,7 @@ pub(crate) fn decode_inlined_scalar_string(
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn decode_inlined_scalar_bytes(
     value: InlinedSqlScalarRef<'_>,
     backend: &str,
@@ -881,6 +908,7 @@ where
     D: InlinedSqlValueDecoder<V> + ?Sized,
 {
     match column {
+        InlinedColumnBuffer::Null(rows) => *rows += 1,
         InlinedColumnBuffer::Boolean(values) => values.push(decoder.decode_bool(value)?),
         InlinedColumnBuffer::Int8(values) => values.push(
             decoder
@@ -946,7 +974,7 @@ where
         InlinedColumnBuffer::TimestampMicros { values, .. } => {
             values.push(decoder.decode_timestamp(value, TimeUnit::Microsecond)?);
         }
-        InlinedColumnBuffer::TimestampNanos(values) => {
+        InlinedColumnBuffer::TimestampNanos { values, .. } => {
             values.push(decoder.decode_timestamp(value, TimeUnit::Nanosecond)?);
         }
         InlinedColumnBuffer::Interval(values) => values.push(decoder.decode_interval(value)?),
@@ -1005,6 +1033,7 @@ impl InlinedColumnBuffer {
             });
         }
         match &field.ducklake_type {
+            DuckLakeType::Null => Ok(Self::Null(0)),
             DuckLakeType::Boolean => Ok(Self::Boolean(Vec::new())),
             DuckLakeType::Int8 => Ok(Self::Int8(Vec::new())),
             DuckLakeType::Int16 => Ok(Self::Int16(Vec::new())),
@@ -1044,7 +1073,14 @@ impl InlinedColumnBuffer {
                 values: Vec::new(),
                 timezone: Some("UTC"),
             }),
-            DuckLakeType::TimestampNs => Ok(Self::TimestampNanos(Vec::new())),
+            DuckLakeType::TimestampNs => Ok(Self::TimestampNanos {
+                values: Vec::new(),
+                timezone: None,
+            }),
+            DuckLakeType::TimestampTzNs => Ok(Self::TimestampNanos {
+                values: Vec::new(),
+                timezone: Some("UTC"),
+            }),
             DuckLakeType::TimeTz => match dialect {
                 InlinedSqlDialect::Postgres => Ok(Self::Utf8HexBytes(Vec::new())),
                 _ => Ok(Self::Utf8(Vec::new())),
@@ -1066,6 +1102,7 @@ impl InlinedColumnBuffer {
 
     pub(crate) fn into_array(self) -> Result<ArrayRef> {
         let array: ArrayRef = match self {
+            Self::Null(rows) => std::sync::Arc::new(arrow::array::NullArray::new(rows)),
             Self::Boolean(values) => std::sync::Arc::new(BooleanArray::from(values)),
             Self::Int8(values) => std::sync::Arc::new(Int8Array::from(values)),
             Self::Int16(values) => std::sync::Arc::new(Int16Array::from(values)),
@@ -1111,8 +1148,12 @@ impl InlinedColumnBuffer {
                     None => std::sync::Arc::new(array),
                 }
             }
-            Self::TimestampNanos(values) => {
-                std::sync::Arc::new(TimestampNanosecondArray::from(values))
+            Self::TimestampNanos { values, timezone } => {
+                let array = TimestampNanosecondArray::from(values);
+                match timezone {
+                    Some(timezone) => std::sync::Arc::new(array.with_timezone(timezone)),
+                    None => std::sync::Arc::new(array),
+                }
             }
             Self::Interval(values) => std::sync::Arc::new(IntervalMonthDayNanoArray::from(values)),
             Self::Binary(values) => {
@@ -1221,10 +1262,19 @@ where
     }
 }
 
-pub(crate) fn create_inlined_data_table_sql(table: &str, column_defs: &str) -> String {
+pub(crate) fn create_inlined_data_table_sql(
+    columns: InlinedSystemColumns,
+    table: &str,
+    column_defs: &str,
+) -> String {
+    let InlinedSystemColumns {
+        row_id,
+        begin_snapshot,
+        end_snapshot,
+    } = columns;
     format!(
         "CREATE TABLE IF NOT EXISTS {table}(\
-         row_id BIGINT, begin_snapshot BIGINT, end_snapshot BIGINT{column_defs}\
+         {row_id} BIGINT, {begin_snapshot} BIGINT, {end_snapshot} BIGINT{column_defs}\
          )"
     )
 }
@@ -1298,7 +1348,7 @@ pub(crate) fn inlined_data_batches_from_columns(
     )
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn read_inlined_record_batches<Scan>(
     schema: &TableSchema,
     dialect: InlinedSqlDialect,
@@ -1315,7 +1365,7 @@ where
     inlined_record_batches_from_columns(schema, columns)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn read_inlined_data_batches<Scan>(
     schema: &TableSchema,
     dialect: InlinedSqlDialect,
@@ -1409,6 +1459,10 @@ pub(crate) fn inlined_arrow_field_from_schema(field: &SchemaField) -> Result<Fie
         }
         DuckLakeType::TimestampTz => DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into())),
         DuckLakeType::TimestampNs => DataType::Timestamp(TimeUnit::Nanosecond, None),
+        DuckLakeType::TimestampTzNs => {
+            DataType::Timestamp(TimeUnit::Nanosecond, Some("UTC".into()))
+        }
+        DuckLakeType::Null => DataType::Null,
         DuckLakeType::TimeTz => DataType::Utf8,
         DuckLakeType::Interval => DataType::Interval(IntervalUnit::MonthDayNano),
         DuckLakeType::Varchar | DuckLakeType::Json => DataType::Utf8,
@@ -1573,18 +1627,21 @@ pub(crate) fn duckdb_literal_to_json(field: &SchemaField, raw: &str) -> Result<S
         | DuckLakeType::Timestamp
         | DuckLakeType::TimestampUs
         | DuckLakeType::TimestampNs
+        | DuckLakeType::TimestampTzNs
         | DuckLakeType::TimestampTz
         | DuckLakeType::Interval => Ok(json_string(&duckdb_unquote(raw))),
         DuckLakeType::Uuid => Ok(json_string(&hex_encode_bytes(&parse_uuid_bytes(
             &duckdb_unquote(raw),
             "DuckDB inlined literal",
         )?))),
-        DuckLakeType::Blob | DuckLakeType::Variant | DuckLakeType::Geometry => {
-            Ok(json_string(&hex_encode_bytes(&parse_hex_bytes(
-                &duckdb_unquote(raw),
-                "DuckDB inlined literal",
-            )?)))
-        }
+        // DuckDB writes a variant inside a nested value as blob text.
+        DuckLakeType::Variant => Ok(json_string(&hex_encode_bytes(&parse_duckdb_blob_text(
+            &duckdb_unquote(raw),
+        )?))),
+        DuckLakeType::Blob | DuckLakeType::Geometry => Ok(json_string(&hex_encode_bytes(
+            &parse_hex_bytes(&duckdb_unquote(raw), "DuckDB inlined literal")?,
+        ))),
+        DuckLakeType::Null => Ok("null".into()),
         DuckLakeType::Unknown => Err(StorageError::Unsupported(format!(
             "Inlined DuckLake type {} is not supported",
             field.type_name
@@ -1857,6 +1914,45 @@ pub(crate) fn format_uuid_bytes(bytes: &[u8], source: &str) -> Result<String> {
         let _ = write!(out, "{byte:02x}");
     }
     Ok(out)
+}
+
+/// Decodes DuckDB's text form of a blob inside a nested value: printable
+/// characters stand for themselves and other bytes are `\xNN` escapes, whose
+/// backslash the nested value escapes again as `\\`.
+#[cfg(any(
+    feature = "sqlite",
+    feature = "duckdb",
+    feature = "postgres",
+    feature = "quack"
+))]
+pub(crate) fn parse_duckdb_blob_text(raw: &str) -> Result<Vec<u8>> {
+    let text = raw.as_bytes();
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut index = 0;
+    while index < text.len() {
+        if text[index] == b'\\' {
+            let mut escape = index;
+            while escape < text.len() && text[escape] == b'\\' {
+                escape += 1;
+            }
+            let digits = text.get(escape + 1..escape + 3);
+            if matches!(text.get(escape), Some(b'x' | b'X'))
+                && let Some(digits) = digits
+                && let Ok(digits) = std::str::from_utf8(digits)
+                && let Ok(byte) = u8::from_str_radix(digits, 16)
+            {
+                bytes.push(byte);
+                index = escape + 3;
+                continue;
+            }
+            return Err(StorageError::Backend(format!(
+                "cannot decode DuckDB blob text {raw:?}"
+            )));
+        }
+        bytes.push(text[index]);
+        index += 1;
+    }
+    Ok(bytes)
 }
 
 #[cfg(any(
@@ -2490,6 +2586,7 @@ pub(crate) fn duckdb_inlined_value_needs_cast(field: &SchemaField) -> bool {
             | DuckLakeType::TimestampMs
             | DuckLakeType::TimestampUs
             | DuckLakeType::TimestampNs
+            | DuckLakeType::TimestampTzNs
             | DuckLakeType::TimestampTz
             | DuckLakeType::TimeTz
             | DuckLakeType::Interval
@@ -2530,12 +2627,13 @@ fn sqlite_inlined_column_type(field: &SchemaField) -> Result<String> {
         | DuckLakeType::TimestampMs
         | DuckLakeType::TimestampUs
         | DuckLakeType::TimestampNs
+        | DuckLakeType::TimestampTzNs
         | DuckLakeType::TimestampTz
         | DuckLakeType::TimeTz
         | DuckLakeType::Interval
         | DuckLakeType::Float32
         | DuckLakeType::Float64 => Ok("VARCHAR".into()),
-        DuckLakeType::Blob => Ok("BLOB".into()),
+        DuckLakeType::Blob | DuckLakeType::Variant => Ok("BLOB".into()),
         DuckLakeType::Varchar | DuckLakeType::Json => Ok("VARCHAR".into()),
         DuckLakeType::Uuid => Ok("VARCHAR".into()),
         other => unsupported_inlined_column_type(other),
@@ -2576,6 +2674,7 @@ fn duckdb_inlined_column_type(field: &SchemaField, backend: &str) -> Result<Stri
         DuckLakeType::TimeTz => Ok("TIMETZ".into()),
         DuckLakeType::Interval => Ok("INTERVAL".into()),
         DuckLakeType::Blob => Ok("BLOB".into()),
+        DuckLakeType::Variant => Ok("VARIANT".into()),
         DuckLakeType::Varchar | DuckLakeType::Json => Ok("VARCHAR".into()),
         DuckLakeType::Uuid => Ok("UUID".into()),
         other => unsupported_inlined_column_type(other),
@@ -2602,6 +2701,7 @@ fn postgres_inlined_column_type(field: &SchemaField) -> Result<String> {
         | DuckLakeType::TimestampMs
         | DuckLakeType::TimestampUs
         | DuckLakeType::TimestampNs
+        | DuckLakeType::TimestampTzNs
         | DuckLakeType::TimestampTz => Ok("VARCHAR".into()),
         DuckLakeType::Float32 => Ok("REAL".into()),
         DuckLakeType::Float64 => Ok("DOUBLE PRECISION".into()),
@@ -2609,7 +2709,7 @@ fn postgres_inlined_column_type(field: &SchemaField) -> Result<String> {
         DuckLakeType::Time => Ok("TIME".into()),
         DuckLakeType::TimeTz => Ok("TIMETZ".into()),
         DuckLakeType::Interval => Ok("INTERVAL".into()),
-        DuckLakeType::Blob => Ok("BYTEA".into()),
+        DuckLakeType::Blob | DuckLakeType::Variant => Ok("BYTEA".into()),
         DuckLakeType::Varchar | DuckLakeType::Json => Ok("BYTEA".into()),
         DuckLakeType::Uuid => Ok("UUID".into()),
         other => unsupported_inlined_column_type(other),
@@ -2620,6 +2720,42 @@ fn unsupported_inlined_column_type(ty: &DuckLakeType) -> Result<String> {
     Err(StorageError::Unsupported(format!(
         "Inlined append writes do not support DuckLake type {ty}"
     )))
+}
+
+/// Rejects top-level user columns that collide with the system columns of an
+/// inlined data table. Other `_ducklake_` names are refused when a column is
+/// created, so a table that predates the 1.1 migration can still inline.
+fn validate_inlined_column_names(
+    columns: InlinedSystemColumns,
+    schema: &TableSchema,
+) -> Result<()> {
+    for field in &schema.columns {
+        if !columns.conflicts_with(&field.name) {
+            continue;
+        }
+        return Err(if columns.is_prefixed() {
+            crate::reserved_column_name_error(&field.name)
+        } else {
+            StorageError::Unsupported(format!(
+                "Inlined append writes cannot use reserved DuckLake inlined-data column name {}",
+                field.name
+            ))
+        });
+    }
+    Ok(())
+}
+
+/// Query for the catalog's format version, as one optional text value.
+pub(crate) fn catalog_version_sql(metadata_table: &str) -> String {
+    format!("SELECT value FROM {metadata_table} WHERE key = 'version' AND scope IS NULL")
+}
+
+/// Reads the system column names from the rows of the catalog's global
+/// `version` metadata value.
+pub(crate) fn inlined_system_columns_from_rows(
+    rows: Vec<Option<String>>,
+) -> Result<InlinedSystemColumns> {
+    InlinedSystemColumns::for_catalog_version(rows.into_iter().next().flatten().as_deref())
 }
 
 pub(crate) fn validate_inlined_write_schema<T>(
@@ -2639,18 +2775,9 @@ fn validate_inlined_write_field<T>(field: &SchemaField, validate_type: &mut T) -
 where
     T: FnMut(&SchemaField) -> Result<()>,
 {
-    if is_inlined_system_column_name(&field.name) {
-        return Err(StorageError::Unsupported(format!(
-            "Inlined append writes cannot use reserved DuckLake inlined-data column name {}",
-            field.name
-        )));
-    }
     match field.ducklake_type {
         DuckLakeType::Geometry => Err(StorageError::Unsupported(
             "Inlined append writes do not support DuckLake GEOMETRY columns".into(),
-        )),
-        DuckLakeType::Variant => Err(StorageError::Unsupported(
-            "Inlined append writes do not support DuckLake VARIANT columns".into(),
         )),
         DuckLakeType::Struct | DuckLakeType::List | DuckLakeType::Map => {
             validate_nested_field_shape(field)?;
@@ -2684,11 +2811,54 @@ fn validate_nested_field_shape(field: &SchemaField) -> Result<()> {
     }
 }
 
-fn is_inlined_system_column_name(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "row_id" | "begin_snapshot" | "end_snapshot"
-    )
+/// Names of the system columns that precede the user columns of an inlined
+/// data table. DuckLake 1.1 prefixes them so they cannot collide with user
+/// columns; inlined delete tables keep their unprefixed names in every version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct InlinedSystemColumns {
+    pub(crate) row_id: &'static str,
+    pub(crate) begin_snapshot: &'static str,
+    pub(crate) end_snapshot: &'static str,
+}
+
+impl InlinedSystemColumns {
+    pub(crate) const LEGACY: Self = Self {
+        row_id: "row_id",
+        begin_snapshot: "begin_snapshot",
+        end_snapshot: "end_snapshot",
+    };
+    pub(crate) const PREFIXED: Self = Self {
+        row_id: "_ducklake_row_id",
+        begin_snapshot: "_ducklake_begin_snapshot",
+        end_snapshot: "_ducklake_end_snapshot",
+    };
+
+    pub(crate) fn for_version(version: DuckLakeVersion) -> Self {
+        if version.supports_v1_1_metadata() {
+            Self::PREFIXED
+        } else {
+            Self::LEGACY
+        }
+    }
+
+    /// Parses the catalog's `version` metadata value.
+    pub(crate) fn for_catalog_version(version: Option<&str>) -> Result<Self> {
+        let version = version.ok_or_else(|| {
+            StorageError::Backend("DuckLake catalog metadata has no version".into())
+        })?;
+        Ok(Self::for_version(DuckLakeVersion::parse(version)?))
+    }
+
+    fn is_prefixed(self) -> bool {
+        self == Self::PREFIXED
+    }
+
+    /// Whether a user column name equals one of the system column names.
+    fn conflicts_with(self, name: &str) -> bool {
+        [self.row_id, self.begin_snapshot, self.end_snapshot]
+            .iter()
+            .any(|system| system.eq_ignore_ascii_case(name))
+    }
 }
 
 pub(crate) fn validate_inlined_append_for_dialect(
@@ -2705,8 +2875,9 @@ pub(crate) fn validate_inlined_append_for_dialect(
     })
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn ensure_inlined_data_table_sync<Lookup, Register, Create, Quote, TableIdentifier>(
+    columns: InlinedSystemColumns,
     table_id: TableId,
     schema_version: i64,
     schema: &TableSchema,
@@ -2718,13 +2889,17 @@ pub(crate) fn ensure_inlined_data_table_sync<Lookup, Register, Create, Quote, Ta
     mut create_table: Create,
 ) -> Result<String>
 where
-    Lookup: FnMut(TableId, i64) -> Result<Option<String>>,
+    Lookup: FnMut(TableId, i64) -> Result<(i64, Option<String>)>,
     Register: FnMut(TableId, &str, i64) -> Result<()>,
     Create: FnMut(&str) -> Result<()>,
     Quote: FnMut(&str) -> String,
     TableIdentifier: FnMut(&str) -> String,
 {
-    if let Some(table_name) = lookup_existing(table_id, schema_version)? {
+    validate_inlined_column_names(columns, schema)?;
+    // The lookup resolves the version this table's inlined data is
+    // registered under, which is not the catalog-wide `schema_version`.
+    let (schema_version, existing) = lookup_existing(table_id, schema_version)?;
+    if let Some(table_name) = existing {
         return Ok(table_name);
     }
 
@@ -2735,7 +2910,11 @@ where
         inlined_column_type(field, dialect)
     })?;
     let table = table_identifier(&table_name);
-    create_table(&create_inlined_data_table_sql(&table, &column_defs))?;
+    create_table(&create_inlined_data_table_sql(
+        columns,
+        &table,
+        &column_defs,
+    ))?;
     Ok(table_name)
 }
 
@@ -2749,6 +2928,7 @@ pub(crate) async fn ensure_inlined_data_table_async<
     Quote,
     TableIdentifier,
 >(
+    columns: InlinedSystemColumns,
     table_id: TableId,
     schema_version: i64,
     schema: &TableSchema,
@@ -2761,7 +2941,7 @@ pub(crate) async fn ensure_inlined_data_table_async<
 ) -> Result<String>
 where
     Lookup: FnMut(TableId, i64) -> LookupFut,
-    LookupFut: Future<Output = Result<Option<String>>>,
+    LookupFut: Future<Output = Result<(i64, Option<String>)>>,
     Register: FnMut(TableId, String, i64) -> RegisterFut,
     RegisterFut: Future<Output = Result<()>>,
     Create: FnMut(String) -> CreateFut,
@@ -2769,7 +2949,9 @@ where
     Quote: FnMut(&str) -> String,
     TableIdentifier: FnMut(&str) -> String,
 {
-    if let Some(table_name) = lookup_existing(table_id, schema_version).await? {
+    validate_inlined_column_names(columns, schema)?;
+    let (schema_version, existing) = lookup_existing(table_id, schema_version).await?;
+    if let Some(table_name) = existing {
         return Ok(table_name);
     }
 
@@ -2780,7 +2962,7 @@ where
         inlined_column_type(field, dialect)
     })?;
     let table = table_identifier(&table_name);
-    create_table(create_inlined_data_table_sql(&table, &column_defs)).await?;
+    create_table(create_inlined_data_table_sql(columns, &table, &column_defs)).await?;
     Ok(table_name)
 }
 
@@ -2860,6 +3042,18 @@ where
     Q: FnMut(&str) -> String,
 {
     let quoted = quote_identifier(&field.name);
+    if matches!(
+        dialect,
+        InlinedSqlDialect::DuckDbFile | InlinedSqlDialect::Quack
+    ) && field_contains_variant(field)
+    {
+        // A native VARIANT is read as the bytes of its Parquet Variant
+        // encoding, the form other catalogs inline it in.
+        return Ok(format!(
+            "{} AS {quoted}",
+            duckdb_variant_bytes_expr(&quoted, field, 0)?
+        ));
+    }
     match dialect {
         InlinedSqlDialect::Sqlite | InlinedSqlDialect::Quack => Ok(quoted),
         InlinedSqlDialect::DuckDbFile => {
@@ -2883,6 +3077,184 @@ where
     }
 }
 
+/// Whether a field is a variant or a nested field with a variant inside.
+pub(crate) fn field_contains_variant(field: &SchemaField) -> bool {
+    matches!(field.ducklake_type, DuckLakeType::Variant)
+        || field.children.iter().any(field_contains_variant)
+}
+
+/// A DuckDB expression that replaces each VARIANT in `expr` with the bytes of
+/// its Parquet Variant encoding, the metadata followed by the value.
+fn duckdb_variant_bytes_expr(expr: &str, field: &SchemaField, depth: usize) -> Result<String> {
+    if !field_contains_variant(field) {
+        return Ok(expr.to_string());
+    }
+    match field.ducklake_type {
+        DuckLakeType::Variant => {
+            let parquet = format!(
+                "(CAST(variant_to_parquet_variant({expr}) AS STRUCT(metadata BLOB, value BLOB)))"
+            );
+            Ok(format!(
+                "CASE WHEN {expr} IS NULL THEN NULL ELSE {parquet}.metadata || {parquet}.value END"
+            ))
+        }
+        DuckLakeType::List => {
+            let element = format!("__ducklake_element_{depth}");
+            let child = field.children.first().ok_or_else(|| {
+                StorageError::Backend(format!("DuckLake list field {} has no child", field.name))
+            })?;
+            Ok(format!(
+                "list_transform({expr}, lambda {element}: {})",
+                duckdb_variant_bytes_expr(&element, child, depth + 1)?
+            ))
+        }
+        DuckLakeType::Struct => {
+            let mut children = Vec::with_capacity(field.children.len());
+            for child in &field.children {
+                let name = sql_string_literal(&child.name);
+                children.push(format!(
+                    "{name}: {}",
+                    duckdb_variant_bytes_expr(
+                        &format!("struct_extract({expr}, {name})"),
+                        child,
+                        depth
+                    )?
+                ));
+            }
+            Ok(format!(
+                "CASE WHEN {expr} IS NULL THEN NULL ELSE {{{}}} END",
+                children.join(", ")
+            ))
+        }
+        DuckLakeType::Map => {
+            let [key, value] = field.children.as_slice() else {
+                return Err(StorageError::Backend(format!(
+                    "DuckLake map field {} must have key and value children",
+                    field.name
+                )));
+            };
+            let keys = format!("map_keys({expr})");
+            let values = format!("map_values({expr})");
+            let list = |child: &SchemaField| SchemaField {
+                ducklake_type: DuckLakeType::List,
+                children: vec![child.clone()],
+                ..child.clone()
+            };
+            Ok(format!(
+                "CASE WHEN {expr} IS NULL THEN NULL ELSE map({}, {}) END",
+                duckdb_variant_bytes_expr(&keys, &list(key), depth)?,
+                duckdb_variant_bytes_expr(&values, &list(value), depth)?
+            ))
+        }
+        ref other => Err(StorageError::Unsupported(format!(
+            "Inlined DuckLake VARIANT inside {other} is not supported"
+        ))),
+    }
+}
+
+/// A DuckDB expression for a nested value given as `literal`, its DuckDB
+/// nested-literal text, typed like the inlined column of `field`. A
+/// variant inside it is read from the blob text of its Parquet Variant
+/// encoding. `literal` is evaluated once, so it can be a parameter.
+#[cfg(any(feature = "duckdb", feature = "quack", test))]
+pub(crate) fn duckdb_nested_inlined_value_expr(
+    literal: &str,
+    field: &SchemaField,
+    dialect: InlinedSqlDialect,
+) -> Result<String> {
+    if !field_contains_variant(field) {
+        return Ok(format!(
+            "CAST({literal} AS {})",
+            inlined_column_type(field, dialect)?
+        ));
+    }
+    let bytes_type = inlined_column_type(&variant_as_blob(field), dialect)?;
+    let value = "__ducklake_value";
+    Ok(format!(
+        "list_transform([CAST({literal} AS {bytes_type})], lambda {value}: {})[1]",
+        duckdb_variant_from_bytes_expr(value, field, 0)?
+    ))
+}
+
+/// `field` with BLOB in place of each VARIANT.
+#[cfg(any(feature = "duckdb", feature = "quack", test))]
+fn variant_as_blob(field: &SchemaField) -> SchemaField {
+    let ducklake_type = match field.ducklake_type {
+        DuckLakeType::Variant => DuckLakeType::Blob,
+        ref other => other.clone(),
+    };
+    SchemaField {
+        ducklake_type,
+        children: field.children.iter().map(variant_as_blob).collect(),
+        ..field.clone()
+    }
+}
+
+/// The inverse of [`duckdb_variant_bytes_expr`]: a DuckDB expression that
+/// replaces the bytes of each Parquet Variant in `expr` with a VARIANT.
+#[cfg(any(feature = "duckdb", feature = "quack", test))]
+fn duckdb_variant_from_bytes_expr(expr: &str, field: &SchemaField, depth: usize) -> Result<String> {
+    if !field_contains_variant(field) {
+        return Ok(expr.to_string());
+    }
+    match field.ducklake_type {
+        DuckLakeType::Variant => Ok(format!("variant_bytes_to_variant({expr})")),
+        DuckLakeType::List => {
+            let element = format!("__ducklake_element_{depth}");
+            let child = field.children.first().ok_or_else(|| {
+                StorageError::Backend(format!("DuckLake list field {} has no child", field.name))
+            })?;
+            Ok(format!(
+                "list_transform({expr}, lambda {element}: {})",
+                duckdb_variant_from_bytes_expr(&element, child, depth + 1)?
+            ))
+        }
+        DuckLakeType::Struct => {
+            let mut children = Vec::with_capacity(field.children.len());
+            for child in &field.children {
+                let name = sql_string_literal(&child.name);
+                children.push(format!(
+                    "{name}: {}",
+                    duckdb_variant_from_bytes_expr(
+                        &format!("struct_extract({expr}, {name})"),
+                        child,
+                        depth
+                    )?
+                ));
+            }
+            Ok(format!(
+                "CASE WHEN {expr} IS NULL THEN NULL ELSE {{{}}} END",
+                children.join(", ")
+            ))
+        }
+        DuckLakeType::Map => {
+            let [key, value] = field.children.as_slice() else {
+                return Err(StorageError::Backend(format!(
+                    "DuckLake map field {} must have key and value children",
+                    field.name
+                )));
+            };
+            let list = |child: &SchemaField| SchemaField {
+                ducklake_type: DuckLakeType::List,
+                children: vec![child.clone()],
+                ..child.clone()
+            };
+            Ok(format!(
+                "CASE WHEN {expr} IS NULL THEN NULL ELSE map({}, {}) END",
+                duckdb_variant_from_bytes_expr(&format!("map_keys({expr})"), &list(key), depth)?,
+                duckdb_variant_from_bytes_expr(
+                    &format!("map_values({expr})"),
+                    &list(value),
+                    depth
+                )?
+            ))
+        }
+        ref other => Err(StorageError::Unsupported(format!(
+            "Inlined DuckLake VARIANT inside {other} is not supported"
+        ))),
+    }
+}
+
 fn duckdb_file_inlined_read_projection_casts_to_varchar(field: &SchemaField) -> bool {
     matches!(
         field.ducklake_type,
@@ -2895,37 +3267,49 @@ fn duckdb_file_inlined_read_projection_casts_to_varchar(field: &SchemaField) -> 
 }
 
 pub(crate) fn read_inlined_data_sql(
+    columns: InlinedSystemColumns,
     table_identifier: &str,
     projection: &str,
     snapshot_expr: &str,
 ) -> String {
+    let InlinedSystemColumns {
+        row_id,
+        begin_snapshot,
+        end_snapshot,
+    } = columns;
     format!(
         "SELECT {projection} FROM {table_identifier} \
-         WHERE {snapshot_expr} >= begin_snapshot \
-           AND ({snapshot_expr} < end_snapshot OR end_snapshot IS NULL) \
-         ORDER BY row_id"
+         WHERE {snapshot_expr} >= {begin_snapshot} \
+           AND ({snapshot_expr} < {end_snapshot} OR {end_snapshot} IS NULL) \
+         ORDER BY {row_id}"
     )
 }
 
 pub(crate) fn read_inlined_data_with_metadata_sql(
+    columns: InlinedSystemColumns,
     table_identifier: &str,
     projection: &str,
     snapshot_expr: &str,
 ) -> String {
+    let InlinedSystemColumns {
+        row_id,
+        begin_snapshot,
+        end_snapshot,
+    } = columns;
     let user_projection = if projection.is_empty() {
         String::new()
     } else {
         format!(", {projection}")
     };
     format!(
-        "SELECT row_id, begin_snapshot{user_projection} FROM {table_identifier} \
-         WHERE {snapshot_expr} >= begin_snapshot \
-           AND ({snapshot_expr} < end_snapshot OR end_snapshot IS NULL) \
-         ORDER BY row_id"
+        "SELECT {row_id}, {begin_snapshot}{user_projection} FROM {table_identifier} \
+         WHERE {snapshot_expr} >= {begin_snapshot} \
+           AND ({snapshot_expr} < {end_snapshot} OR {end_snapshot} IS NULL) \
+         ORDER BY {row_id}"
     )
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn write_inlined_batch_rows_sync<Value, Prefix, Encode, Insert>(
     schema: &TableSchema,
     batches: &[RecordBatch],
@@ -3135,7 +3519,7 @@ pub(crate) fn plan_flushed_inlined_file_deletions(
     }))
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn apply_inlined_data_deletions_sync<F>(
     deletions: &[InlinedDataDeletionCommit],
     mut close_rows: F,
@@ -3162,8 +3546,9 @@ where
     Ok(total_deleted)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn apply_inlined_data_deletions_row_by_row_sync<TableIdentifier, CloseRows>(
+    columns: InlinedSystemColumns,
     deletions: &[InlinedDataDeletionCommit],
     new_snapshot: i64,
     mut table_identifier: TableIdentifier,
@@ -3178,8 +3563,13 @@ where
 {
     apply_inlined_data_deletions_sync(deletions, |deletion| {
         let table_name = table_identifier(&deletion.table_name);
-        let sql =
-            close_inlined_data_row_sql(&table_name, snapshot_param, row_id_param, not_equal_op);
+        let sql = close_inlined_data_row_sql(
+            columns,
+            &table_name,
+            snapshot_param,
+            row_id_param,
+            not_equal_op,
+        );
         close_rows(sql, &deletion.row_ids, new_snapshot)
     })
 }
@@ -3192,6 +3582,7 @@ pub(crate) async fn apply_inlined_data_deletions_bulk_sql_async<
     QueryCount,
     QueryCountFut,
 >(
+    columns: InlinedSystemColumns,
     deletions: &[InlinedDataDeletionCommit],
     new_snapshot: i64,
     mut table_identifier: TableIdentifier,
@@ -3211,6 +3602,7 @@ where
         let table_name = table_identifier(&deletion.table_name);
         let row_ids_sql = crate::sql_utils::join_i64s(&deletion.row_ids);
         execute_sql(close_inlined_data_rows_in_sql(
+            columns,
             &table_name,
             new_snapshot,
             &row_ids_sql,
@@ -3218,6 +3610,7 @@ where
         ))
         .await?;
         let changed = query_count(count_closed_inlined_data_rows_sql(
+            columns,
             &table_name,
             new_snapshot,
             &row_ids_sql,
@@ -3238,7 +3631,7 @@ where
     Ok(total_deleted)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn delete_flushed_inlined_data_sync<F>(
     flushed_tables: &[FlushedInlinedDataCommit],
     mut delete_rows: F,
@@ -3264,8 +3657,9 @@ where
     Ok(total_flushed)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn delete_flushed_inlined_data_row_by_row_sync<TableIdentifier, DeleteRows>(
+    columns: InlinedSystemColumns,
     flushed_tables: &[FlushedInlinedDataCommit],
     flush_snapshot: i64,
     mut table_identifier: TableIdentifier,
@@ -3279,7 +3673,8 @@ where
 {
     delete_flushed_inlined_data_sync(flushed_tables, |flushed| {
         let table_name = table_identifier(&flushed.table_name);
-        let sql = delete_flushed_inlined_data_row_sql(&table_name, snapshot_param, row_id_param);
+        let sql =
+            delete_flushed_inlined_data_row_sql(columns, &table_name, snapshot_param, row_id_param);
         delete_rows(sql, &flushed.row_ids, flush_snapshot)
     })
 }
@@ -3292,6 +3687,7 @@ pub(crate) async fn delete_flushed_inlined_data_bulk_sql_async<
     QueryCount,
     QueryCountFut,
 >(
+    columns: InlinedSystemColumns,
     flushed_tables: &[FlushedInlinedDataCommit],
     flush_snapshot: i64,
     mut table_identifier: TableIdentifier,
@@ -3310,6 +3706,7 @@ where
         let table_name = table_identifier(&flushed.table_name);
         let row_ids_sql = crate::sql_utils::join_i64s(&flushed.row_ids);
         let matching = query_count(visible_flushed_inlined_data_rows_sql(
+            columns,
             &table_name,
             flush_snapshot,
             &row_ids_sql,
@@ -3322,12 +3719,14 @@ where
             )));
         }
         execute_sql(delete_flushed_inlined_data_rows_sql(
+            columns,
             &table_name,
             flush_snapshot,
             &row_ids_sql,
         ))
         .await?;
         let remaining = query_count(visible_flushed_inlined_data_rows_sql(
+            columns,
             &table_name,
             flush_snapshot,
             &row_ids_sql,
@@ -3348,7 +3747,7 @@ where
     Ok(total_flushed)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn delete_flushed_inlined_file_deletions_sync<TableExists, DeleteRow>(
     table_id: TableId,
     flushed_deletions: &[FlushedInlinedFileDeletionCommit],
@@ -3435,7 +3834,7 @@ where
     Ok(())
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn write_inlined_file_deletions_sync<TableIdentifier, CreateTable, InsertRows>(
     table_id: TableId,
     deletions: &[InlinedFileDeletionCommit],
@@ -3460,7 +3859,7 @@ where
     insert_rows(&insert_sql, &plan.rows, new_snapshot)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn close_inlined_data_rows_for_table_sync<QueryNames, TableExists, CloseRows>(
     table_id: TableId,
     new_snapshot: i64,
@@ -3579,86 +3978,127 @@ where
 }
 
 pub(crate) fn close_inlined_data_row_sql(
+    columns: InlinedSystemColumns,
     table: &str,
     snapshot_param: &str,
     row_id_param: &str,
     not_equal_op: &str,
 ) -> String {
+    let InlinedSystemColumns {
+        row_id,
+        begin_snapshot,
+        end_snapshot,
+    } = columns;
     format!(
         "UPDATE {table} \
-         SET end_snapshot = {snapshot_param} \
-         WHERE row_id = {row_id_param} \
-           AND end_snapshot IS NULL \
-           AND begin_snapshot {not_equal_op} {snapshot_param}"
+         SET {end_snapshot} = {snapshot_param} \
+         WHERE {row_id} = {row_id_param} \
+           AND {end_snapshot} IS NULL \
+           AND {begin_snapshot} {not_equal_op} {snapshot_param}"
     )
 }
 
 pub(crate) fn close_inlined_data_rows_in_sql(
+    columns: InlinedSystemColumns,
     table: &str,
     snapshot: i64,
     row_ids_sql: &str,
     not_equal_op: &str,
 ) -> String {
+    let InlinedSystemColumns {
+        row_id,
+        begin_snapshot,
+        end_snapshot,
+    } = columns;
     format!(
         "UPDATE {table} \
-         SET end_snapshot = {snapshot} \
-         WHERE row_id IN ({row_ids_sql}) \
-           AND end_snapshot IS NULL \
-           AND begin_snapshot {not_equal_op} {snapshot}"
+         SET {end_snapshot} = {snapshot} \
+         WHERE {row_id} IN ({row_ids_sql}) \
+           AND {end_snapshot} IS NULL \
+           AND {begin_snapshot} {not_equal_op} {snapshot}"
     )
 }
 
-pub(crate) fn close_all_inlined_data_rows_sql(table: &str, snapshot_expr: &str) -> String {
-    format!("UPDATE {table} SET end_snapshot = {snapshot_expr} WHERE end_snapshot IS NULL")
+pub(crate) fn close_all_inlined_data_rows_sql(
+    columns: InlinedSystemColumns,
+    table: &str,
+    snapshot_expr: &str,
+) -> String {
+    let end_snapshot = columns.end_snapshot;
+    format!("UPDATE {table} SET {end_snapshot} = {snapshot_expr} WHERE {end_snapshot} IS NULL")
 }
 
 pub(crate) fn count_closed_inlined_data_rows_sql(
+    columns: InlinedSystemColumns,
     table: &str,
     snapshot: i64,
     row_ids_sql: &str,
 ) -> String {
+    let InlinedSystemColumns {
+        row_id,
+        end_snapshot,
+        ..
+    } = columns;
     format!(
         "SELECT COUNT(*) FROM {table} \
-         WHERE row_id IN ({row_ids_sql}) AND end_snapshot = {snapshot}"
+         WHERE {row_id} IN ({row_ids_sql}) AND {end_snapshot} = {snapshot}"
     )
 }
 
 pub(crate) fn delete_flushed_inlined_data_row_sql(
+    columns: InlinedSystemColumns,
     table: &str,
     snapshot_param: &str,
     row_id_param: &str,
 ) -> String {
+    let InlinedSystemColumns {
+        row_id,
+        begin_snapshot,
+        end_snapshot,
+    } = columns;
     format!(
         "DELETE FROM {table} \
-         WHERE {snapshot_param} >= begin_snapshot \
-           AND ({snapshot_param} < end_snapshot OR end_snapshot IS NULL) \
-           AND row_id = {row_id_param}"
+         WHERE {snapshot_param} >= {begin_snapshot} \
+           AND ({snapshot_param} < {end_snapshot} OR {end_snapshot} IS NULL) \
+           AND {row_id} = {row_id_param}"
     )
 }
 
 pub(crate) fn visible_flushed_inlined_data_rows_sql(
+    columns: InlinedSystemColumns,
     table: &str,
     snapshot: i64,
     row_ids_sql: &str,
 ) -> String {
+    let InlinedSystemColumns {
+        row_id,
+        begin_snapshot,
+        end_snapshot,
+    } = columns;
     format!(
         "SELECT COUNT(*) FROM {table} \
-         WHERE {snapshot} >= begin_snapshot \
-           AND ({snapshot} < end_snapshot OR end_snapshot IS NULL) \
-           AND row_id IN ({row_ids_sql})"
+         WHERE {snapshot} >= {begin_snapshot} \
+           AND ({snapshot} < {end_snapshot} OR {end_snapshot} IS NULL) \
+           AND {row_id} IN ({row_ids_sql})"
     )
 }
 
 pub(crate) fn delete_flushed_inlined_data_rows_sql(
+    columns: InlinedSystemColumns,
     table: &str,
     snapshot: i64,
     row_ids_sql: &str,
 ) -> String {
+    let InlinedSystemColumns {
+        row_id,
+        begin_snapshot,
+        end_snapshot,
+    } = columns;
     format!(
         "DELETE FROM {table} \
-         WHERE {snapshot} >= begin_snapshot \
-           AND ({snapshot} < end_snapshot OR end_snapshot IS NULL) \
-           AND row_id IN ({row_ids_sql})"
+         WHERE {snapshot} >= {begin_snapshot} \
+           AND ({snapshot} < {end_snapshot} OR {end_snapshot} IS NULL) \
+           AND {row_id} IN ({row_ids_sql})"
     )
 }
 
@@ -3688,7 +4128,7 @@ pub(crate) fn flushed_inlined_file_deletion_predicate_sql(
     )
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn parse_inlined_utf8_text<'a>(raw: &'a [u8], backend: &str) -> Result<&'a str> {
     std::str::from_utf8(raw).map_err(|err| {
         StorageError::Backend(format!(
@@ -3697,7 +4137,7 @@ pub(crate) fn parse_inlined_utf8_text<'a>(raw: &'a [u8], backend: &str) -> Resul
     })
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn inlined_scalar_type_error(
     value: InlinedSqlScalarRef<'_>,
     backend: &str,
@@ -4116,12 +4556,12 @@ pub(crate) fn inlined_scalar_value(
                 context,
             )?))
         }
-        DuckLakeType::TimestampNs => {
+        DuckLakeType::TimestampNs | DuckLakeType::TimestampTzNs => {
             let array = typed_array::<TimestampNanosecondArray>(field, array)?;
             Ok(InlinedScalarValue::Text(crate::format_timestamp(
                 array.value(row),
                 TimeUnit::Nanosecond,
-                false,
+                matches!(field.ducklake_type, DuckLakeType::TimestampTzNs),
                 context,
             )?))
         }
@@ -4149,6 +4589,9 @@ pub(crate) fn inlined_scalar_value(
             let array = typed_array::<BinaryArray>(field, array)?;
             Ok(InlinedScalarValue::Bytes(array.value(row).to_vec()))
         }
+        DuckLakeType::Variant => Ok(InlinedScalarValue::Bytes(encoded_variant_value(
+            field, array, row,
+        )?)),
         DuckLakeType::Uuid => {
             let array = typed_array::<FixedSizeBinaryArray>(field, array)?;
             let source = format!("{context} UUID");
@@ -4161,6 +4604,49 @@ pub(crate) fn inlined_scalar_value(
             "Inlined append writes do not support DuckLake type {other}"
         ))),
     }
+}
+
+/// The variant in `row` of a variant struct array, as DuckLake inlines it:
+/// the variant metadata followed by the variant value.
+fn encoded_variant_value(field: &SchemaField, array: &dyn Array, row: usize) -> Result<Vec<u8>> {
+    let array = typed_array::<arrow::array::StructArray>(field, array)?;
+    let child_bytes = |name: &str| -> Result<&[u8]> {
+        let child = array.column_by_name(name).ok_or_else(|| {
+            StorageError::Backend(format!(
+                "DuckLake variant column {} has no {name} child",
+                field.name
+            ))
+        })?;
+        if let Some(values) = child
+            .as_any()
+            .downcast_ref::<arrow::array::BinaryViewArray>()
+        {
+            return Ok(values.value(row));
+        }
+        if let Some(values) = child.as_any().downcast_ref::<BinaryArray>() {
+            return Ok(values.value(row));
+        }
+        if let Some(values) = child
+            .as_any()
+            .downcast_ref::<arrow::array::LargeBinaryArray>()
+        {
+            return Ok(values.value(row));
+        }
+        Err(StorageError::Backend(format!(
+            "DuckLake variant column {} has a {name} child of type {}",
+            field.name,
+            child.data_type()
+        )))
+    };
+    if array.column_by_name("typed_value").is_some() {
+        return Err(StorageError::Backend(format!(
+            "DuckLake variant column {} must be unshredded before it is inlined",
+            field.name
+        )));
+    }
+    let mut bytes = child_bytes("metadata")?.to_vec();
+    bytes.extend_from_slice(child_bytes("value")?);
+    Ok(bytes)
 }
 
 fn typed_array<'a, T>(field: &SchemaField, array: &'a dyn Array) -> Result<&'a T>

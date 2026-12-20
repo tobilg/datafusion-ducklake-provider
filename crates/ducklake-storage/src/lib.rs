@@ -30,11 +30,12 @@ use async_trait::async_trait;
 pub(crate) use ducklake_catalog::TableSchema;
 use ducklake_catalog::{
     CatalogError, CatalogMetadata, ColumnEntry, ColumnId, ColumnMapping, ColumnTagEntry, DataFile,
-    DataFileId, DeleteFile, FileColumnStats, FilePartitionValue, FileScheduledForDeletion,
-    FileVariantStats, InlinedDataTableRef, InlinedFileDeletion, MacroEntry, MacroId, MacroImpl,
-    MacroImplId, MacroParameter, MappingId, NameMappingEntry, PartitionColumn, PartitionInfo,
-    SUPPORTED_VERSION, SchemaEntry, SchemaVersion, Snapshot, SnapshotChange, SortExpression,
-    SortId, SortInfo, TableColumnStats, TableEntry, TableStats, TagEntry, ViewEntry,
+    DataFileId, DeleteFile, DuckLakeVersion, FileColumnStats, FilePartitionValue,
+    FileScheduledForDeletion, FileVariantStats, InlinedDataTableRef, InlinedFileDeletion,
+    MacroEntry, MacroId, MacroImpl, MacroImplId, MacroParameter, MappingId, NameMappingEntry,
+    PartitionColumn, PartitionInfo, SchemaEntry, SchemaVersion, Snapshot, SnapshotChange,
+    SortExpression, SortId, SortInfo, TableColumnStats, TableEntry, TableStats, TagEntry,
+    ViewEntry,
 };
 
 /// Errors surfaced by storage backends.
@@ -334,6 +335,14 @@ pub struct DuckLakeCatalogInitOptions {
     pub data_path: Option<String>,
     pub create_if_not_exists: bool,
     pub automatic_migration: bool,
+    /// Format version for a new catalog, or the version an existing catalog
+    /// must have (after migration when `automatic_migration` is set). `None`
+    /// creates catalogs at the latest version and uses existing catalogs at
+    /// their own version.
+    pub ducklake_version: Option<DuckLakeVersion>,
+    /// Format version for a new catalog when `ducklake_version` is `None`.
+    /// Never applies to an existing catalog.
+    pub default_new_catalog_version: Option<DuckLakeVersion>,
     pub override_data_path: bool,
     pub encrypted: Option<bool>,
     pub metadata_options: HashMap<String, String>,
@@ -345,6 +354,8 @@ impl Default for DuckLakeCatalogInitOptions {
             data_path: None,
             create_if_not_exists: true,
             automatic_migration: false,
+            ducklake_version: None,
+            default_new_catalog_version: None,
             override_data_path: false,
             encrypted: None,
             metadata_options: HashMap::new(),
@@ -352,21 +363,131 @@ impl Default for DuckLakeCatalogInitOptions {
     }
 }
 
+/// What attaching has to do about the format version of an existing catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CatalogVersionAction {
+    Use(DuckLakeVersion),
+    Migrate {
+        from: DuckLakeVersion,
+        to: DuckLakeVersion,
+    },
+}
+
+pub(crate) fn resolve_catalog_version_action(
+    catalog_type: &str,
+    catalog_version: &str,
+    options: &DuckLakeCatalogInitOptions,
+) -> Result<CatalogVersionAction> {
+    let current = DuckLakeVersion::parse(catalog_version).map_err(|_| {
+        StorageError::Backend(format!(
+            "DuckLake catalog version {catalog_version} is not supported for {catalog_type} \
+             catalogs; supported versions are {}. Migrate older catalogs to 1.0 with the DuckDB \
+             ducklake extension first.",
+            DuckLakeVersion::supported_list()
+        ))
+    })?;
+    let target = options
+        .ducklake_version
+        .unwrap_or(if options.automatic_migration {
+            DuckLakeVersion::LATEST
+        } else {
+            current
+        });
+    if current > target {
+        return Err(StorageError::Backend(format!(
+            "DuckLake catalog version is '{current}', which is newer than the requested version \
+             '{target}'. Cannot downgrade a DuckLake catalog."
+        )));
+    }
+    if current == target {
+        return Ok(CatalogVersionAction::Use(current));
+    }
+    if !options.automatic_migration {
+        return Err(StorageError::Backend(format!(
+            "DuckLake catalog version mismatch: catalog version is {current}, but version \
+             {target} was requested. To automatically migrate, set AUTOMATIC_MIGRATION to TRUE \
+             when attaching."
+        )));
+    }
+    Ok(CatalogVersionAction::Migrate {
+        from: current,
+        to: target,
+    })
+}
+
+/// Prefix reserved for DuckLake system columns from format 1.1 on.
+pub const RESERVED_COLUMN_PREFIX: &str = "_ducklake_";
+
+/// Whether a top-level column name is reserved in a 1.1 catalog.
+pub fn is_reserved_column_name(name: &str) -> bool {
+    name.get(..RESERVED_COLUMN_PREFIX.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(RESERVED_COLUMN_PREFIX))
+}
+
+pub(crate) fn reserved_column_name_error(name: &str) -> StorageError {
+    StorageError::Unsupported(format!(
+        "Column name {name} is reserved by DuckLake for internal use: column names starting \
+         with \"{RESERVED_COLUMN_PREFIX}\" are not allowed."
+    ))
+}
+
+/// Rejects top-level column names that the catalog's format version reserves
+/// for DuckLake system columns.
+pub fn validate_top_level_column_names<'a>(
+    metadata: &CatalogMetadata,
+    names: impl IntoIterator<Item = &'a str>,
+) -> Result<()> {
+    if !metadata.format_version()?.supports_v1_1_metadata() {
+        return Ok(());
+    }
+    match names.into_iter().find(|name| is_reserved_column_name(name)) {
+        Some(name) => Err(reserved_column_name_error(name)),
+        None => Ok(()),
+    }
+}
+
+/// Error for a feature that needs a newer catalog format than the catalog has.
+pub fn unsupported_by_catalog_version(version: DuckLakeVersion, feature: &str) -> StorageError {
+    StorageError::Unsupported(format!(
+        "DuckLake {version} does not support {feature} - attach with AUTOMATIC_MIGRATION set \
+         to TRUE to migrate the catalog to a newer version"
+    ))
+}
+
+/// Rejects column types that the catalog's format version does not have.
+///
+/// `column_types` are DuckLake type names as stored in the catalog, such as
+/// `timestamptz_ns`.
+pub fn validate_column_types<'a>(
+    metadata: &CatalogMetadata,
+    column_types: impl IntoIterator<Item = &'a str>,
+) -> Result<()> {
+    let version = metadata.format_version()?;
+    if version.supports_v1_1_metadata() {
+        return Ok(());
+    }
+    for column_type in column_types {
+        let feature = match column_type {
+            "null" => "the NULL type",
+            "timestamptz_ns" => "the TIMESTAMPTZ_NS type",
+            _ => continue,
+        };
+        return Err(unsupported_by_catalog_version(version, feature));
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_loaded_ducklake_metadata(
     catalog_type: &str,
     metadata: &CatalogMetadata,
     options: &DuckLakeCatalogInitOptions,
 ) -> Result<CatalogMetadata> {
-    if metadata.version != SUPPORTED_VERSION {
-        if options.automatic_migration {
-            return Err(StorageError::Backend(format!(
-                "automatic DuckLake catalog migration from version {} is not implemented for {catalog_type} catalogs",
-                metadata.version
-            )));
-        }
+    if let CatalogVersionAction::Migrate { from, to } =
+        resolve_catalog_version_action(catalog_type, &metadata.version, options)?
+    {
         return Err(StorageError::Backend(format!(
-            "DuckLake catalog version mismatch: catalog version is {}, but this crate supports {}. To automatically migrate later, set AUTOMATIC_MIGRATION true when attaching.",
-            metadata.version, SUPPORTED_VERSION
+            "DuckLake catalog migration from version {from} to {to} did not complete for \
+             {catalog_type} catalogs"
         )));
     }
 
@@ -416,6 +537,13 @@ pub trait CatalogBackend: Send + Sync {
     async fn snapshot_changes(&self) -> Result<Vec<SnapshotChange>>;
     async fn schema_versions(&self, table: ducklake_catalog::TableId)
     -> Result<Vec<SchemaVersion>>;
+    /// The id for the next column added to the table at the latest
+    /// snapshot. It is above every column id the table has used, so the id
+    /// of a dropped column is not given out again.
+    async fn next_column_id(
+        &self,
+        table: ducklake_catalog::TableId,
+    ) -> Result<ducklake_catalog::ColumnId>;
     async fn schemas_at(&self, snapshot: ducklake_catalog::SnapshotId) -> Result<Vec<SchemaEntry>>;
     async fn tables_at(
         &self,
@@ -481,6 +609,11 @@ pub trait CatalogBackend: Send + Sync {
         table: ducklake_catalog::TableId,
         schema_version: i64,
     ) -> Result<Vec<InlinedDataTableRef>>;
+    /// Every inlined data table of `table`, across schema versions.
+    async fn inlined_tables_for_table(
+        &self,
+        table: ducklake_catalog::TableId,
+    ) -> Result<Vec<InlinedDataTableRef>>;
     async fn inlined_file_deletions_at(
         &self,
         table: ducklake_catalog::TableId,
@@ -543,6 +676,20 @@ pub trait CatalogBackend: Send + Sync {
 
     fn supports_inlined_appends(&self) -> bool {
         false
+    }
+
+    /// Whether the catalog database has a native VARIANT type for inlined
+    /// data. Catalogs without one (SQLite, Postgres) inline a variant as the
+    /// bytes of its Parquet Variant encoding, which needs DuckLake 1.1.
+    fn inlines_variant_natively(&self) -> bool {
+        false
+    }
+
+    /// Whether an inlined struct, list or map can hold a string with a NUL
+    /// byte. A PostgreSQL catalog stores such values as text, which cannot,
+    /// so DuckDB writes them to a data file there.
+    fn inlined_nested_values_hold_nul(&self) -> bool {
+        true
     }
 
     async fn commit_append_inlined_data(
@@ -862,6 +1009,14 @@ mod catalog_ddl;
     feature = "postgres",
     feature = "quack"
 ))]
+#[path = "catalog/migration.rs"]
+mod catalog_migration;
+#[cfg(any(
+    feature = "sqlite",
+    feature = "duckdb",
+    feature = "postgres",
+    feature = "quack"
+))]
 #[path = "catalog/queries.rs"]
 mod catalog_queries;
 
@@ -874,9 +1029,17 @@ mod catalog_queries;
 #[path = "catalog/metadata.rs"]
 mod catalog_metadata;
 
+// Only turns on the `aws` feature of the `object_store` crate that DataFusion
+// reads data files through; this crate makes no calls of its own to it.
+#[cfg(feature = "object-store-s3")]
+use object_store as _;
+
 #[path = "catalog/path.rs"]
 mod catalog_path;
-#[cfg(any(feature = "sqlite", feature = "quack"))]
+#[cfg(any(
+    feature = "sqlite",
+    all(test, any(feature = "duckdb", feature = "postgres", feature = "quack"))
+))]
 pub(crate) use catalog_path::join_cleanup_path_components;
 #[cfg(feature = "sqlite")]
 pub(crate) use catalog_path::resolve_catalog_file_path;
