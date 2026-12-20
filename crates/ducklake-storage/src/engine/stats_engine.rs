@@ -12,7 +12,7 @@ use crate::{AppendFile, Result};
 
 /// Catalog reads of the live data of a table inside a commit, which tell
 /// ambiguous committed bounds apart ([`table_column_bounds_ambiguous`]).
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) struct SyncLiveValueReads<Exists, Ids, Strings> {
     /// Whether a catalog table exists.
     pub(crate) table_exists: Exists,
@@ -22,7 +22,7 @@ pub(crate) struct SyncLiveValueReads<Exists, Ids, Strings> {
     pub(crate) query_strings: Strings,
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn update_table_column_stats_for_append_sync<
     Exists,
     QueryColumnTypes,
@@ -133,7 +133,7 @@ fn inlined_value_check(
 /// The columns among `candidates` that the data of `table_id` live at
 /// `snapshot` (the snapshot the commit builds on) holds a non-NULL value
 /// of, checked like DuckDB: data file stats first, then inlined rows.
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn columns_holding_values_sync<TableExists, QueryIds, QueryStrings>(
     reads: SyncLiveValueReads<TableExists, QueryIds, QueryStrings>,
     table_id: TableId,
@@ -438,7 +438,7 @@ async fn columns_holding_values_async<Live: AsyncLiveValueReads>(
     Ok(held)
 }
 
-#[cfg(any(feature = "sqlite", test))]
+#[cfg(feature = "sqlite")]
 pub(crate) fn insert_table_stats_from_active_files_sync<QueryActiveStats, Execute>(
     table_id: TableId,
     mut query_active_stats: QueryActiveStats,
@@ -462,7 +462,7 @@ where
     Ok(())
 }
 
-#[cfg(any(feature = "sqlite", test))]
+#[cfg(feature = "sqlite")]
 pub(crate) fn recompute_table_column_stats_from_active_files_sync<
     Exists,
     Execute,
@@ -533,14 +533,14 @@ where
     Ok(())
 }
 
-#[cfg(any(feature = "sqlite", test))]
+#[cfg(feature = "sqlite")]
 fn active_data_file_count(count: i64) -> Result<usize> {
     usize::try_from(count).map_err(|_| {
         crate::StorageError::Backend("DuckLake active data file count is out of range".into())
     })
 }
 
-#[cfg(any(feature = "sqlite", test))]
+#[cfg(feature = "sqlite")]
 fn file_column_stats_by_column(
     rows: impl IntoIterator<Item = FileColumnStats>,
 ) -> HashMap<ColumnId, Vec<FileColumnStats>> {
@@ -551,7 +551,7 @@ fn file_column_stats_by_column(
     by_column
 }
 
-#[cfg(any(feature = "sqlite", test))]
+#[cfg(feature = "sqlite")]
 fn file_variant_stats_by_column(
     rows: impl IntoIterator<Item = FileVariantStats>,
 ) -> HashMap<ColumnId, Vec<FileVariantStats>> {
@@ -562,7 +562,7 @@ fn file_variant_stats_by_column(
     by_column
 }
 
-#[cfg(any(feature = "duckdb", test))]
+#[cfg(feature = "duckdb")]
 pub(crate) fn next_row_id_for_append_from_table_stats_sync_query<RunQuery>(
     mut query_optional_i64: RunQuery,
     table_id: TableId,
@@ -577,7 +577,7 @@ where
     query_optional_i64(crate::catalog_queries::coalesced_next_row_id_from_table_stats(table_id))
 }
 
-#[cfg(any(feature = "sqlite", test))]
+#[cfg(feature = "sqlite")]
 pub(crate) fn next_row_id_for_append_with_data_file_fallback_sync_query<RunQuery>(
     mut query_optional_i64: RunQuery,
     table_id: TableId,
@@ -618,7 +618,7 @@ where
         .await
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn upsert_table_column_stats_by_update_sync<Execute>(
     stats: &TableColumnStats,
     mut execute: Execute,
@@ -721,7 +721,7 @@ pub(crate) fn table_column_stats_for_append(
     )
 }
 
-#[cfg(any(feature = "sqlite", test))]
+#[cfg(feature = "sqlite")]
 pub(crate) fn table_column_stats_from_active_files(
     table_id: TableId,
     column_types: &HashMap<ColumnId, DuckLakeType>,

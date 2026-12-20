@@ -636,7 +636,7 @@ pub(crate) trait InlinedSqlValueDecoder<V> {
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 macro_rules! impl_inlined_scalar_decoder_methods {
     (
         value = $value:ty,
@@ -669,7 +669,7 @@ macro_rules! impl_inlined_scalar_decoder_methods {
     };
 }
 
-#[cfg(any(feature = "sqlite", test))]
+#[cfg(feature = "sqlite")]
 macro_rules! impl_inlined_scalar_string_decoder_method {
     (
         value = $value:ty,
@@ -703,7 +703,7 @@ impl TextInlinedValueDecoder {
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) enum InlinedSqlScalarRef<'a> {
     Null,
     Boolean(bool),
@@ -716,7 +716,7 @@ pub(crate) enum InlinedSqlScalarRef<'a> {
     Unsupported(String),
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn decode_inlined_scalar_bool(
     value: InlinedSqlScalarRef<'_>,
     backend: &str,
@@ -733,7 +733,7 @@ pub(crate) fn decode_inlined_scalar_bool(
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn decode_inlined_scalar_i64(
     value: InlinedSqlScalarRef<'_>,
     backend: &str,
@@ -754,7 +754,7 @@ pub(crate) fn decode_inlined_scalar_i64(
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn decode_inlined_scalar_u64(
     value: InlinedSqlScalarRef<'_>,
     backend: &str,
@@ -779,7 +779,7 @@ pub(crate) fn decode_inlined_scalar_u64(
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn decode_inlined_scalar_f64(
     value: InlinedSqlScalarRef<'_>,
     backend: &str,
@@ -800,7 +800,7 @@ pub(crate) fn decode_inlined_scalar_f64(
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn decode_inlined_scalar_string(
     value: InlinedSqlScalarRef<'_>,
     backend: &str,
@@ -819,7 +819,7 @@ pub(crate) fn decode_inlined_scalar_string(
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn decode_inlined_scalar_bytes(
     value: InlinedSqlScalarRef<'_>,
     backend: &str,
@@ -1348,7 +1348,7 @@ pub(crate) fn inlined_data_batches_from_columns(
     )
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn read_inlined_record_batches<Scan>(
     schema: &TableSchema,
     dialect: InlinedSqlDialect,
@@ -1365,7 +1365,7 @@ where
     inlined_record_batches_from_columns(schema, columns)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn read_inlined_data_batches<Scan>(
     schema: &TableSchema,
     dialect: InlinedSqlDialect,
@@ -2875,7 +2875,7 @@ pub(crate) fn validate_inlined_append_for_dialect(
     })
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn ensure_inlined_data_table_sync<Lookup, Register, Create, Quote, TableIdentifier>(
     columns: InlinedSystemColumns,
     table_id: TableId,
@@ -3309,7 +3309,7 @@ pub(crate) fn read_inlined_data_with_metadata_sql(
     )
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn write_inlined_batch_rows_sync<Value, Prefix, Encode, Insert>(
     schema: &TableSchema,
     batches: &[RecordBatch],
@@ -3519,7 +3519,7 @@ pub(crate) fn plan_flushed_inlined_file_deletions(
     }))
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn apply_inlined_data_deletions_sync<F>(
     deletions: &[InlinedDataDeletionCommit],
     mut close_rows: F,
@@ -3546,7 +3546,7 @@ where
     Ok(total_deleted)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn apply_inlined_data_deletions_row_by_row_sync<TableIdentifier, CloseRows>(
     columns: InlinedSystemColumns,
     deletions: &[InlinedDataDeletionCommit],
@@ -3631,7 +3631,7 @@ where
     Ok(total_deleted)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn delete_flushed_inlined_data_sync<F>(
     flushed_tables: &[FlushedInlinedDataCommit],
     mut delete_rows: F,
@@ -3657,7 +3657,7 @@ where
     Ok(total_flushed)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn delete_flushed_inlined_data_row_by_row_sync<TableIdentifier, DeleteRows>(
     columns: InlinedSystemColumns,
     flushed_tables: &[FlushedInlinedDataCommit],
@@ -3747,7 +3747,7 @@ where
     Ok(total_flushed)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn delete_flushed_inlined_file_deletions_sync<TableExists, DeleteRow>(
     table_id: TableId,
     flushed_deletions: &[FlushedInlinedFileDeletionCommit],
@@ -3834,7 +3834,7 @@ where
     Ok(())
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn write_inlined_file_deletions_sync<TableIdentifier, CreateTable, InsertRows>(
     table_id: TableId,
     deletions: &[InlinedFileDeletionCommit],
@@ -3859,7 +3859,7 @@ where
     insert_rows(&insert_sql, &plan.rows, new_snapshot)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn close_inlined_data_rows_for_table_sync<QueryNames, TableExists, CloseRows>(
     table_id: TableId,
     new_snapshot: i64,
@@ -4128,7 +4128,7 @@ pub(crate) fn flushed_inlined_file_deletion_predicate_sql(
     )
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn parse_inlined_utf8_text<'a>(raw: &'a [u8], backend: &str) -> Result<&'a str> {
     std::str::from_utf8(raw).map_err(|err| {
         StorageError::Backend(format!(
@@ -4137,7 +4137,7 @@ pub(crate) fn parse_inlined_utf8_text<'a>(raw: &'a [u8], backend: &str) -> Resul
     })
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn inlined_scalar_type_error(
     value: InlinedSqlScalarRef<'_>,
     backend: &str,

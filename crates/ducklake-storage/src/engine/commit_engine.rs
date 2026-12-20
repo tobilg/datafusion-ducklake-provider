@@ -6,7 +6,7 @@ use crate::commit::{
     AsyncCreateTableWithFilesCommitOps, AsyncMaintenanceCommitOps, AsyncPartitioningCommitOps,
     AsyncSortedByCommitOps,
 };
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 use crate::commit::{
     SyncCatalogObjectCommitOps, SyncColumnEvolutionCommitOps, SyncCreateTableWithFilesCommitOps,
     SyncMaintenanceCommitOps, SyncPartitioningCommitOps, SyncSortedByCommitOps,
@@ -479,7 +479,7 @@ fn validate_positive_column_id(label: &str, column_id: i64) -> Result<()> {
     Ok(())
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn apply_sync_commit_request<'tx, O>(
     ops: &O,
     tx: &O::Tx<'tx>,

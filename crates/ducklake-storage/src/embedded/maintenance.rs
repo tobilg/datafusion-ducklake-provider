@@ -9,21 +9,21 @@
 
 #![allow(dead_code)]
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 use std::fs;
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 use std::io::ErrorKind;
 
 use ducklake_catalog::DeleteFileId;
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 use ducklake_catalog::{Snapshot, TableId};
 
 use crate::commit::MaintenanceSourceFile;
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 use crate::embedded_reads::{self, ReadQuery, quote_identifier};
 use crate::embedded_rows::EmbeddedRow;
 use crate::sql_utils::join_i64s;
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 use crate::{
     CleanupFile, CleanupOldFilesOptions, DeleteFileCommit, ExpireSnapshotsOptions, StorageError,
     local_filesystem_path, plan_cleanup_metadata_file_ids, plan_cleanup_old_files,
@@ -34,7 +34,7 @@ use crate::{CleanupMetadataFile, Result, scheduled_cleanup_path_for_table_file};
 /// Driver operations the shared maintenance flows need. Implemented for
 /// `rusqlite::Connection` and `duckdb::Connection`; transactions participate
 /// through their `Deref` to the connection type (pass `&*tx`).
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) trait MaintenanceConn {
     fn table_exists(&self, table: &str) -> Result<bool>;
     fn execute_sql(&self, sql: &str) -> Result<()>;
@@ -48,13 +48,13 @@ pub(crate) trait MaintenanceConn {
     fn insert_scheduled_cleanup_files(&self, files: &[CleanupMetadataFile]) -> Result<()>;
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn run_query<T>(conn: &impl MaintenanceConn, query: &ReadQuery<T>) -> Result<Vec<T>> {
     let sql = query.render_embedded();
     conn.query_rows(&sql, &query.params, query.map)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn planned_cleanup_files(
     conn: &impl MaintenanceConn,
     options: CleanupOldFilesOptions,
@@ -64,7 +64,7 @@ pub(crate) fn planned_cleanup_files(
     plan_cleanup_old_files(options, &data_path, &rows)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn remove_scheduled_files_from_disk(files: &[CleanupFile]) -> Result<()> {
     let local_paths = files
         .iter()
@@ -85,7 +85,7 @@ pub(crate) fn remove_scheduled_files_from_disk(files: &[CleanupFile]) -> Result<
     Ok(())
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn replace_overwritten_delete_file<LoadCleanup>(
     conn: &impl MaintenanceConn,
     file: &DeleteFileCommit,
@@ -117,7 +117,7 @@ where
     )
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn expirable_snapshots(
     conn: &impl MaintenanceConn,
     options: &ExpireSnapshotsOptions,
@@ -136,7 +136,7 @@ pub(crate) fn expirable_snapshots(
     plan_expirable_snapshots(options, latest, snapshots)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn prune_expired_snapshots(
     conn: &impl MaintenanceConn,
     snapshots: &[Snapshot],
@@ -184,7 +184,7 @@ pub(crate) fn prune_expired_snapshots(
     Ok(())
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn tables_unreferenced_by_snapshots(conn: &impl MaintenanceConn) -> Result<Vec<i64>> {
     if !conn.table_exists("ducklake_table")? {
         return Ok(Vec::new());
@@ -194,7 +194,7 @@ fn tables_unreferenced_by_snapshots(conn: &impl MaintenanceConn) -> Result<Vec<i
     })
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn tables_unreferenced_by_snapshots_sql() -> &'static str {
     "SELECT DISTINCT table_id \
      FROM ducklake_table t \
@@ -238,7 +238,7 @@ pub(crate) fn tables_unreferenced_by_snapshots_sql_with_refs(
     )
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn data_files_unreferenced_by_snapshots(
     conn: &impl MaintenanceConn,
     deleted_table_ids: &[i64],
@@ -254,6 +254,7 @@ fn data_files_unreferenced_by_snapshots(
     )
 }
 
+// The maintenance tests check this SQL in every test build.
 #[cfg(any(feature = "sqlite", feature = "duckdb", test))]
 pub(crate) fn data_files_unreferenced_by_snapshots_sql(deleted_table_ids: &[i64]) -> String {
     data_files_unreferenced_by_snapshots_sql_with_refs(
@@ -314,7 +315,7 @@ pub(crate) fn data_files_unreferenced_by_snapshots_without_table_path_sql(
     )
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 fn delete_files_unreferenced_by_snapshots(
     conn: &impl MaintenanceConn,
     deleted_table_ids: &[i64],
@@ -331,6 +332,7 @@ fn delete_files_unreferenced_by_snapshots(
     )
 }
 
+// The maintenance tests check this SQL in every test build.
 #[cfg(any(feature = "sqlite", feature = "duckdb", test))]
 pub(crate) fn delete_files_unreferenced_by_snapshots_sql(
     deleted_table_ids: &[i64],
@@ -477,7 +479,7 @@ pub(crate) fn single_overwritten_cleanup_row(
         })
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn load_overwritten_cleanup_file_sync<Query>(
     overwritten: DeleteFileId,
     table_id: TableId,
@@ -500,7 +502,7 @@ where
     .into_cleanup_file(data_path)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn compaction_source_rows(
     conn: &impl MaintenanceConn,
     table_id: TableId,
@@ -515,6 +517,7 @@ pub(crate) fn compaction_source_rows(
     )
 }
 
+// The maintenance tests check this SQL in every test build.
 #[cfg(any(feature = "sqlite", feature = "duckdb", test))]
 pub(crate) fn compaction_source_rows_sql(source_ids: &[i64]) -> String {
     compaction_source_rows_sql_with_refs(
@@ -610,7 +613,7 @@ pub(crate) fn compaction_source_row_with_table_path(
     })
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn compaction_delete_rows(
     conn: &impl MaintenanceConn,
     latest_snapshot: i64,
@@ -627,6 +630,7 @@ pub(crate) fn compaction_delete_rows(
     )
 }
 
+// The maintenance tests check this SQL in every test build.
 #[cfg(any(feature = "sqlite", feature = "duckdb", test))]
 pub(crate) fn compaction_delete_rows_sql(source_ids: &[i64]) -> String {
     compaction_delete_rows_sql_with_refs(
@@ -689,7 +693,7 @@ pub(crate) fn cleanup_file_row_without_table_path(
     })
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn delete_inlined_file_deletions(
     conn: &impl MaintenanceConn,
     table_id: TableId,
@@ -719,7 +723,7 @@ pub(crate) fn insert_scheduled_cleanup_file_sql(
     )
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn schedule_cleanup_files(
     conn: &impl MaintenanceConn,
     files: &[CleanupMetadataFile],
@@ -730,7 +734,7 @@ pub(crate) fn schedule_cleanup_files(
     conn.insert_scheduled_cleanup_files(files)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn delete_file_metadata(
     conn: &impl MaintenanceConn,
     data_file_ids: &[i64],
@@ -738,7 +742,7 @@ pub(crate) fn delete_file_metadata(
     crate::metadata_prune_engine::delete_file_metadata_sync(conn, data_file_ids)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn delete_by_ids(
     conn: &impl MaintenanceConn,
     table: &str,
@@ -748,7 +752,7 @@ pub(crate) fn delete_by_ids(
     crate::metadata_prune_engine::delete_by_ids_sync(conn, table, column, ids)
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 impl<T> crate::metadata_prune_engine::SyncMetadataPruneExecutor for T
 where
     T: MaintenanceConn + ?Sized,

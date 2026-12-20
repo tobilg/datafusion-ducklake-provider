@@ -11,7 +11,7 @@ pub(crate) fn metadata_kv_row(row: &dyn crate::embedded_rows::EmbeddedRow) -> Re
     })
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn load_catalog_metadata_sync<Query>(query: Query) -> Result<CatalogMetadata>
 where
     Query: FnOnce(

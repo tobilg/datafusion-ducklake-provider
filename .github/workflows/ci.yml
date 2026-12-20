@@ -382,6 +382,17 @@ jobs:
           cargo clippy -p ducklake-storage --no-default-features --all-targets -- -D warnings
           cargo clippy -p datafusion-ducklake-provider --no-default-features --all-targets -- -D warnings
           cargo clippy -p datafusion-ducklake-cli --no-default-features --all-targets -- -D warnings
+      - name: Clippy ducklake-storage per backend (library + tests)
+        # Each backend on its own must build its library and tests without
+        # unused code, so cfg gates stay matched to the code that uses them.
+        # Unlike the all-features run below, `dead_code` is not allowed here.
+        run: |
+          for f in sqlite duckdb postgres quack; do
+            cargo clippy -p ducklake-storage --no-default-features --features "$f" --all-targets -- \
+              -D warnings \
+              -A clippy::too_many_arguments \
+              -A clippy::large_enum_variant
+          done
       - name: Clippy all backends (library + tests)
         # Lints every backend AND all test/example targets with all features on.
         # With all backends live there is no cross-feature dead code, so only

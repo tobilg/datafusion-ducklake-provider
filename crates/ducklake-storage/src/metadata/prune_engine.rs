@@ -154,7 +154,7 @@ pub(crate) fn delete_where_sql(
     format!("DELETE FROM {table_ref}{target_ref} WHERE {predicate}")
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) trait SyncMetadataPruneExecutor {
     fn table_exists(&self, table: &str) -> Result<bool>;
 
@@ -181,7 +181,7 @@ pub(crate) trait SyncMetadataPruneExecutor {
     fn delete_where(&self, table: &str, target_ref: Option<&str>, predicate: &str) -> Result<()>;
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn delete_file_metadata_sync(
     executor: &impl SyncMetadataPruneExecutor,
     data_file_ids: &[i64],
@@ -192,7 +192,7 @@ pub(crate) fn delete_file_metadata_sync(
     Ok(())
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn delete_table_metadata_sync(
     executor: &impl SyncMetadataPruneExecutor,
     table_ids: &[i64],
@@ -211,7 +211,7 @@ pub(crate) fn delete_table_metadata_sync(
     Ok(())
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn delete_unreferenced_versioned_metadata_sync(
     executor: &impl SyncMetadataPruneExecutor,
 ) -> Result<()> {
@@ -228,7 +228,7 @@ pub(crate) fn delete_unreferenced_versioned_metadata_sync(
     Ok(())
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn delete_unreferenced_dependent_metadata_sync(
     executor: &impl SyncMetadataPruneExecutor,
 ) -> Result<()> {
@@ -258,7 +258,7 @@ pub(crate) fn delete_unreferenced_dependent_metadata_sync(
     Ok(())
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn delete_by_ids_sync(
     executor: &impl SyncMetadataPruneExecutor,
     table: &str,

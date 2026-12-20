@@ -16,7 +16,7 @@ macro_rules! catalog_async_method {
     };
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 macro_rules! impl_embedded_async_read_query_executor {
     (impl $ty:ty) => {
         #[async_trait::async_trait]
@@ -46,7 +46,7 @@ macro_rules! impl_embedded_async_read_query_executor {
     };
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 macro_rules! impl_embedded_inlined_read_methods {
     (file_deletion_table_exists_sql = $file_deletion_table_exists_sql:expr) => {
         catalog_async_method! { |this|
@@ -138,7 +138,7 @@ macro_rules! impl_embedded_inlined_read_methods {
     };
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 macro_rules! impl_embedded_inlined_data_reader {
     (
         dialect = $dialect:expr,

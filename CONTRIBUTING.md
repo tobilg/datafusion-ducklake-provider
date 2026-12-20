@@ -17,14 +17,22 @@ compiled or only *used* under a specific feature. As a result:
 
 ## Linting
 
-CI runs clippy in two configurations:
+CI runs clippy in three configurations:
 
 ```sh
 # 1. No backends at all (the common, backend-agnostic code).
 cargo clippy -p ducklake-storage    --no-default-features --all-targets -- -D warnings
 cargo clippy -p datafusion-ducklake-provider --no-default-features --all-targets -- -D warnings
 
-# 2. Every backend + all test/example targets. This is the primary lint.
+# 2. Each storage backend on its own, library and tests, with no unused code.
+for f in sqlite duckdb postgres quack; do
+  cargo clippy -p ducklake-storage --no-default-features --features "$f" --all-targets -- \
+    -D warnings \
+    -A clippy::too_many_arguments \
+    -A clippy::large_enum_variant
+done
+
+# 3. Every backend + all test/example targets. This is the primary lint.
 cargo clippy --workspace --all-features --all-targets -- \
   -D warnings \
   -A dead_code \
@@ -36,6 +44,10 @@ With all features on there is no cross-feature dead code, so the allow-list stay
 minimal: `dead_code` covers a couple of methods that are unreachable when a
 higher-priority backend wins the `cfg` dispatch; the two `clippy` allows are
 accepted design choices in this codebase.
+
+The per-backend run catches `cfg` gates that compile code into a build that
+never uses it. Gate code on the backends that call it. Add `test` to a gate
+only when tests in every backend's build use the item.
 
 ### Do NOT run `cargo clippy --fix` on a single feature set
 

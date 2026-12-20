@@ -148,7 +148,7 @@ pub(crate) struct SortRenameRewrite<'a> {
     pub(crate) new_column_name: &'a str,
 }
 
-#[cfg(any(feature = "sqlite", feature = "duckdb", test))]
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
 pub(crate) fn rewrite_sort_expressions_for_rename_sync<
     TableExists,
     QueryInfos,
