@@ -67,6 +67,14 @@ The Rust crates follow semantic versioning. The project is licensed under MIT.
   and writes a struct, list or map holding a string with a NUL byte to a
   data file instead of inlining it, as DuckDB does. `CatalogBackend` gains
   `inlined_nested_values_hold_nul`.
+- Inserts, updates and deletes on a table with no stored
+  `data_inlining_row_limit` now fall back to the session
+  `ducklake.default_data_inlining_row_limit`, 10 by default, as in DuckDB and
+  as documented. Before, they never inlined; `CREATE TABLE AS` already used
+  the session default.
+- The integration compose stack runs MinIO from Chainguard's `minio` and
+  `minio-client` images, since `minio/minio` and `minio/mc` are no longer
+  published.
 - `scripts/prepare-release.py` also takes release notes under an undated
   `## X.Y.Z` heading.
 - `ducklake-storage` now depends on `sqlparser` only with a backend feature

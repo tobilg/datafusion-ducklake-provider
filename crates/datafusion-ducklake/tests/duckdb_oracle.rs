@@ -4860,6 +4860,8 @@ async fn upstream_rewrite_partitioning_datafusion_write_duckdb_readback() {
         );
         return;
     };
+    // The test counts the files that small writes create.
+    fixture.persist_data_inlining_row_limit(0).unwrap();
 
     let datafusion_rows = datafusion_rewrite_partitioning_rows(fixture.catalog_path()).await;
     let mut duckdb_rows =
@@ -5230,6 +5232,8 @@ async fn duckdb_reads_datafusion_sqlite_partitioned_rewrite_expire_merge_cleanup
         );
         return;
     };
+    // The test counts the files that small writes create.
+    fixture.persist_data_inlining_row_limit(0).unwrap();
 
     let datafusion_rows =
         datafusion_partitioned_rewrite_expire_merge_cleanup_rows(fixture.catalog_path()).await;
@@ -5900,15 +5904,15 @@ impl DuckDbMinioTestConfig {
         } else {
             (self.endpoint.as_str(), false)
         };
+        // DuckDB 2.0 deprecates the `s3_*` settings and warns on stdout for
+        // each. The secret prints one `true` row, so query output is read
+        // from a file.
         format!(
             "INSTALL httpfs; \
              LOAD httpfs; \
-             SET s3_endpoint = '{}'; \
-             SET s3_access_key_id = '{}'; \
-             SET s3_secret_access_key = '{}'; \
-             SET s3_region = '{}'; \
-             SET s3_use_ssl = {}; \
-             SET s3_url_style = 'path';",
+             CREATE OR REPLACE TEMPORARY SECRET ducklake_test_s3 (\
+             TYPE s3, ENDPOINT '{}', KEY_ID '{}', SECRET '{}', REGION '{}', \
+             USE_SSL {}, URL_STYLE 'path');",
             escape_sql_literal(endpoint),
             escape_sql_literal(&self.access_key_id),
             escape_sql_literal(&self.secret_access_key),
@@ -6027,18 +6031,29 @@ impl DuckDbS3Fixture {
     }
 
     fn duckdb_query_rows(&self, minio: &DuckDbMinioTestConfig, query: &str) -> Vec<(i32, String)> {
+        let output_path = self._tmp.path().join(format!(
+            "duckdb-s3-rows-{}-{}.csv",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("system time should be after Unix epoch")
+                .as_nanos()
+        ));
         let sql = format!(
             "{} \
              LOAD ducklake; \
              ATTACH 'ducklake:sqlite:{}' AS lake (DATA_PATH '{}'); \
-             {query};",
+             COPY ({query}) TO '{}' (FORMAT CSV, HEADER false);",
             minio.duckdb_settings_sql(),
             escape_sql_path(&self.catalog_path),
             escape_sql_literal(&self.data_path),
+            escape_sql_path(&output_path),
         );
-        let output = self
-            .run_duckdb(&sql)
+        self.run_duckdb(&sql)
             .expect("DuckDB S3 oracle query should succeed after fixture creation");
+        let output =
+            fs::read_to_string(&output_path).expect("DuckDB S3 oracle output should be readable");
+        let _ = fs::remove_file(&output_path);
         parse_csv_rows(&output)
     }
 

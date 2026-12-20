@@ -4554,10 +4554,13 @@ fn ducklake_session_target_file_size_bytes(options: &ConfigOptions) -> Result<Op
         .map(Option::flatten)
 }
 
+/// The inlining limit for appends, updates and deletes on a table: its
+/// table, schema or global `data_inlining_row_limit` option, else the
+/// session default, as in DuckDB.
 fn scoped_data_inlining_row_limit(
     metadata: &ducklake_catalog::CatalogMetadata,
     plan: &TableScanPlan,
-    _options: &ConfigOptions,
+    options: &ConfigOptions,
 ) -> Result<usize> {
     scoped_metadata_value(
         metadata,
@@ -4567,7 +4570,17 @@ fn scoped_data_inlining_row_limit(
     )
     .map(parse_data_inlining_row_limit)
     .transpose()
-    .map(|value| value.unwrap_or(0))
+    .map(|value| value.unwrap_or_else(|| session_default_data_inlining_row_limit(options)))
+}
+
+/// The session's `ducklake.default_data_inlining_row_limit`, DuckDB's
+/// `ducklake_default_data_inlining_row_limit`, which defaults to 10.
+fn session_default_data_inlining_row_limit(options: &ConfigOptions) -> usize {
+    options
+        .extensions
+        .get::<DuckLakeConfig>()
+        .map(DuckLakeConfig::default_data_inlining_row_limit)
+        .unwrap_or(crate::config::DUCKLAKE_DEFAULT_DATA_INLINING_ROW_LIMIT)
 }
 
 fn ctas_data_inlining_row_limit(

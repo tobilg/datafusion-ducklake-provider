@@ -11,6 +11,9 @@ Real server tests use the repo-local compose stack:
 docker compose -f docker-compose.integration.yml up -d postgres minio minio-client
 ```
 
+MinIO runs from Chainguard's `minio` and `minio-client` images. Once MinIO is
+healthy, `minio-client` creates the `mybucket` bucket and exits.
+
 DuckDB-produced oracle tests require a DuckDB CLI with the `ducklake`,
 `postgres`, `httpfs`, and `quack` extensions available. CI installs DuckDB
 v1.5.4 through the pinned helper:

@@ -153,6 +153,8 @@ async fn duckdb_file_reads_datafusion_partitioned_append() {
         );
         return;
     };
+    // The test counts the files that small writes create.
+    fixture.persist_data_inlining_row_limit(0).unwrap();
 
     let datafusion_rows = datafusion_append_partitioned_rows(fixture.catalog_path()).await;
     let duckdb_rows =
@@ -270,6 +272,8 @@ async fn duckdb_file_registered_object_store_rewrite_expire_merge_cleanup() {
         );
         return;
     };
+    // The test counts the files that small writes create.
+    fixture.persist_data_inlining_row_limit(0).unwrap();
 
     let store = move_duckdb_file_fixture_data_to_memory_store(&fixture).await;
     let ctx = SessionContext::new();
@@ -546,6 +550,8 @@ async fn duckdb_file_registered_object_store_partitioned_rewrite_expire_merge_cl
         );
         return;
     };
+    // The test counts the files that small writes create.
+    fixture.persist_data_inlining_row_limit(0).unwrap();
 
     let store = move_duckdb_file_fixture_table_data_to_memory_store(&fixture, "partitioned").await;
     let ctx = SessionContext::new();
