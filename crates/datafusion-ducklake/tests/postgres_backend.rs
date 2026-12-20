@@ -734,7 +734,8 @@ async fn postgres_backend_reads_and_writes_variant_values() {
 async fn postgres_backend_inlines_nested_variant_values() {
     let Some(fixture) = DuckDbPostgresFixture::try_new_with_table_sql_and_inlining_limit(
         "CREATE TABLE lake.pg_nested(id INTEGER, l VARIANT[], s STRUCT(v VARIANT, n INTEGER), \
-             m MAP(VARCHAR, VARIANT));",
+             m MAP(VARCHAR, VARIANT)); \
+         CALL lake.set_option('data_inlining_row_limit', 10);",
         10,
     )
     .await
@@ -813,11 +814,13 @@ async fn postgres_backend_inlines_nested_variant_values() {
 /// PostgreSQL text cannot hold a NUL byte. As in DuckDB, a struct holding
 /// such a string goes to a data file instead of being inlined, on insert and
 /// on update, and a stats bound with one is stored as unknown; a top-level
-/// string is inlined as bytes.
+/// string is inlined as bytes. DuckDB gives the same file and bound counts
+/// for these statements, with `chr(0)` for the NUL bytes.
 #[tokio::test]
 async fn postgres_backend_writes_strings_with_nul_bytes() {
     let Some(fixture) = DuckDbPostgresFixture::try_new_with_table_sql_and_inlining_limit(
-        "CREATE TABLE lake.pg_nul(id INTEGER, s VARCHAR, n STRUCT(a VARCHAR));",
+        "CREATE TABLE lake.pg_nul(id INTEGER, s VARCHAR, n STRUCT(a VARCHAR)); \
+         CALL lake.set_option('data_inlining_row_limit', 10);",
         10,
     )
     .await
@@ -866,7 +869,7 @@ async fn postgres_backend_writes_strings_with_nul_bytes() {
     let duckdb_rows = duckdb_rows.lines().collect::<Vec<_>>();
     assert_eq!(
         duckdb_rows,
-        ["2", "0", "1|610062|700071", "2|630064|6F6B", "3|65|780079"]
+        ["2", "1", "1|610062|700071", "2|630064|6F6B", "3|65|780079"]
     );
     fixture.cleanup().await;
 }
