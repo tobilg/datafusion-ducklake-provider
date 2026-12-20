@@ -390,7 +390,7 @@ let backend = backend.with_commit_mode(QuackCommitMode::Server);
 The same setting can be supplied process-wide with
 `DATAFUSION_DUCKLAKE_QUACK_COMMIT_MODE`.
 
-For local testing with DuckDB CLI v1.5.4:
+For local testing with DuckDB CLI v2.0.1:
 
 ```sh
 duckdb -no-init -batch -c "INSTALL quack; LOAD quack; CALL quack_serve('quack:localhost');"

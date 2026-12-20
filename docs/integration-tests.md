@@ -16,7 +16,7 @@ healthy, `minio-client` creates the `mybucket` bucket and exits.
 
 DuckDB-produced oracle tests require a DuckDB CLI with the `ducklake`,
 `postgres`, `httpfs`, and `quack` extensions available. CI installs DuckDB
-v1.5.4 through the pinned helper:
+v2.0.1 through the pinned helper:
 
 ```sh
 scripts/install-duckdb-cli.sh

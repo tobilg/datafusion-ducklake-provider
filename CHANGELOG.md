@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The Rust crates follow semantic versioning. The project is licensed under MIT.
 
-## 0.3.0 - 2026-12-18
+## 0.3.0 - 2026-12-20
 
 - Added DuckLake `1.1` catalog support next to `1.0`. New catalogs are created
   at `1.1` unless the `DUCKLAKE_VERSION` attach option or the
