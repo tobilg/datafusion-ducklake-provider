@@ -5,7 +5,6 @@ use std::fs;
 use std::io::{BufRead, BufReader};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -2649,6 +2648,10 @@ async fn quack_live_migrates_duckdb_v1_0_catalog_to_v1_1_when_enabled() {
 
     // The server holds the catalog file; stop it before DuckDB opens it.
     drop(server);
+    assert!(
+        !quack_server_accepts_connections(&format!("127.0.0.1:{port}")),
+        "Quack server still listening on port {port} after shutdown"
+    );
     let output = Command::new("duckdb")
         .args(["-no-init", "-batch", "-csv", "-noheader", "-c"])
         .arg(format!(
@@ -2749,10 +2752,11 @@ fn quack_server_accepts_connections(addr: &str) -> bool {
 }
 
 fn free_local_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
+    // Match the server URI: localhost can resolve to the IPv6 loopback.
+    TcpListener::bind("localhost:0")
         .and_then(|listener| listener.local_addr())
-        .map(|addr| addr.port())
-        .unwrap_or_else(|_| 20_000 + (process::id() % 20_000) as u16)
+        .expect("find a free localhost port for Quack")
+        .port()
 }
 
 impl Drop for QuackServer {

@@ -77,10 +77,13 @@ fi
 sql+=");"
 
 echo "Starting Quack server at $QUACK_URI with DuckDB database $DUCKDB_DATABASE" >&2
-if [[ -t 0 ]]; then
-  exec "$DUCKDB_BIN" -no-init -light-mode -bail -cmd "$sql" "$DUCKDB_DATABASE"
-else
-  {
-    while sleep 3600; do :; done
-  } | "$DUCKDB_BIN" -no-init -light-mode -bail -cmd "$sql" "$DUCKDB_DATABASE"
+if [[ ! -t 0 ]]; then
+  # Keep stdin open after -cmd without a pipeline. The test harness kills and
+  # waits for this PID, so it must belong to DuckDB while the server is running.
+  stdin_dir="$(mktemp -d)"
+  mkfifo "$stdin_dir/stdin"
+  exec 0<>"$stdin_dir/stdin"
+  unlink "$stdin_dir/stdin"
+  rmdir "$stdin_dir"
 fi
+exec "$DUCKDB_BIN" -no-init -light-mode -bail -cmd "$sql" "$DUCKDB_DATABASE"
