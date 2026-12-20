@@ -115,13 +115,12 @@ jobs:
           if-no-files-found: ignore
 
   build-duckdb-oracle:
-    name: build-duckdb-oracle (${{ matrix.feature_family }})
     needs: preflight
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        feature_family: [standard, s3]
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    outputs:
+      archive-id: ${{ steps.archive.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -132,8 +131,7 @@ jobs:
         with:
           shared-key: core
           cache-bin: false
-          # The S3 build is the feature superset and sole core-cache writer.
-          save-if: ${{ github.event_name == 'push' && github.ref_name == github.event.repository.default_branch && matrix.feature_family == 's3' }}
+          save-if: false
       - name: Install cargo-nextest
         uses: taiki-e/install-action@742a3317eac7bd62f91cd888b4eead5e784ba833 # v2.87.1
         with:
@@ -143,26 +141,25 @@ jobs:
         run: >-
           scripts/build-oracle-archive.py
           duckdb_oracle
-          ${{ matrix.feature_family }}
-          target/oracle-archives/duckdb_oracle-${{ matrix.feature_family }}.tar.zst
-          --target-dir target/oracle-build
+          standard
+          target/oracle-archives/duckdb_oracle-standard.tar.zst
       - name: Upload oracle archive
+        id: archive
         uses: actions/upload-artifact@v7
         with:
-          name: local-oracle-duckdb_oracle-${{ matrix.feature_family }}-archive
-          path: target/oracle-archives/duckdb_oracle-${{ matrix.feature_family }}.tar.zst
+          name: local-oracle-duckdb_oracle-standard-archive
+          path: target/oracle-archives/duckdb_oracle-standard.tar.zst
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
 
   build-duckdb-file-oracle:
-    name: build-duckdb-file-oracle (${{ matrix.feature_family }})
     needs: preflight
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        feature_family: [standard, s3]
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    outputs:
+      archive-id: ${{ steps.archive.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -173,8 +170,7 @@ jobs:
         with:
           shared-key: native
           cache-bin: false
-          # The S3 build is the feature superset and sole native-cache writer.
-          save-if: ${{ github.event_name == 'push' && github.ref_name == github.event.repository.default_branch && matrix.feature_family == 's3' }}
+          save-if: false
       - name: Install cargo-nextest
         uses: taiki-e/install-action@742a3317eac7bd62f91cd888b4eead5e784ba833 # v2.87.1
         with:
@@ -184,17 +180,67 @@ jobs:
         run: >-
           scripts/build-oracle-archive.py
           duckdb_file_oracle
-          ${{ matrix.feature_family }}
-          target/oracle-archives/duckdb_file_oracle-${{ matrix.feature_family }}.tar.zst
-          --target-dir target/oracle-build
+          standard
+          target/oracle-archives/duckdb_file_oracle-standard.tar.zst
       - name: Upload oracle archive
+        id: archive
         uses: actions/upload-artifact@v7
         with:
-          name: local-oracle-duckdb_file_oracle-${{ matrix.feature_family }}-archive
-          path: target/oracle-archives/duckdb_file_oracle-${{ matrix.feature_family }}.tar.zst
+          name: local-oracle-duckdb_file_oracle-standard-archive
+          path: target/oracle-archives/duckdb_file_oracle-standard.tar.zst
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
+
+  local-oracle-s3:
+    needs: preflight
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: duckdb_oracle
+            cache: core
+          - suite: duckdb_file_oracle
+            cache: native
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: ${{ matrix.cache }}
+          cache-bin: false
+          save-if: ${{ github.event_name == 'push' && github.ref_name == github.event.repository.default_branch }}
+      - name: Install DuckDB CLI
+        run: scripts/install-duckdb-cli.sh
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@742a3317eac7bd62f91cd888b4eead5e784ba833 # v2.87.1
+        with:
+          tool: cargo-nextest
+          fallback: none
+      - name: Verify DuckDB oracle extension
+        run: duckdb -no-init -batch -c "INSTALL ducklake; LOAD ducklake;"
+      - name: Run local oracle shard
+        env:
+          DUCKLAKE_TEST_RUNNER: nextest
+          DUCKLAKE_NEXTEST_PROFILE: oracle-local
+          # Fail (instead of silently skipping) if the DuckDB oracle is missing.
+          DUCKLAKE_REQUIRE_ORACLE: "1"
+        run: scripts/run-oracle-shard.sh ${{ matrix.suite }} s3
+      - name: Upload local oracle logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: local-oracle-${{ matrix.suite }}-s3-artifacts
+          path: |
+            target/ducklake-test-logs
+            target/ducklake-test-timings
+          if-no-files-found: ignore
 
   local-duckdb-oracle:
     needs: build-duckdb-oracle
@@ -209,7 +255,6 @@ jobs:
           - inlining
           - delete_update
           - metadata_views
-          - s3
     steps:
       - uses: actions/checkout@v7
         with:
@@ -225,7 +270,7 @@ jobs:
       - name: Download oracle archive
         uses: actions/download-artifact@v7
         with:
-          name: local-oracle-duckdb_oracle-${{ matrix.shard == 's3' && 's3' || 'standard' }}-archive
+          name: local-oracle-duckdb_oracle-standard-archive
           path: target/oracle-archives
       - name: Verify DuckDB oracle extension
         run: duckdb -no-init -batch -c "INSTALL ducklake; LOAD ducklake;"
@@ -233,7 +278,7 @@ jobs:
         env:
           DUCKLAKE_TEST_RUNNER: nextest
           DUCKLAKE_NEXTEST_PROFILE: oracle-local
-          DUCKLAKE_NEXTEST_ARCHIVE_FILE: target/oracle-archives/duckdb_oracle-${{ matrix.shard == 's3' && 's3' || 'standard' }}.tar.zst
+          DUCKLAKE_NEXTEST_ARCHIVE_FILE: target/oracle-archives/duckdb_oracle-standard.tar.zst
           # Fail (instead of silently skipping) if the DuckDB oracle is missing.
           DUCKLAKE_REQUIRE_ORACLE: "1"
         run: scripts/run-oracle-shard.sh duckdb_oracle ${{ matrix.shard }}
@@ -260,7 +305,6 @@ jobs:
           - inlining
           - delete_update
           - metadata_views
-          - s3
     steps:
       - uses: actions/checkout@v7
         with:
@@ -276,7 +320,7 @@ jobs:
       - name: Download oracle archive
         uses: actions/download-artifact@v7
         with:
-          name: local-oracle-duckdb_file_oracle-${{ matrix.shard == 's3' && 's3' || 'standard' }}-archive
+          name: local-oracle-duckdb_file_oracle-standard-archive
           path: target/oracle-archives
       - name: Verify DuckDB oracle extension
         run: duckdb -no-init -batch -c "INSTALL ducklake; LOAD ducklake;"
@@ -284,7 +328,7 @@ jobs:
         env:
           DUCKLAKE_TEST_RUNNER: nextest
           DUCKLAKE_NEXTEST_PROFILE: oracle-local
-          DUCKLAKE_NEXTEST_ARCHIVE_FILE: target/oracle-archives/duckdb_file_oracle-${{ matrix.shard == 's3' && 's3' || 'standard' }}.tar.zst
+          DUCKLAKE_NEXTEST_ARCHIVE_FILE: target/oracle-archives/duckdb_file_oracle-standard.tar.zst
           # Fail (instead of silently skipping) if the DuckDB oracle is missing.
           DUCKLAKE_REQUIRE_ORACLE: "1"
         run: scripts/run-oracle-shard.sh duckdb_file_oracle ${{ matrix.shard }}
@@ -297,6 +341,32 @@ jobs:
             target/ducklake-test-logs
             target/ducklake-test-timings
           if-no-files-found: ignore
+
+  cleanup-oracle-archives:
+    needs:
+      - build-duckdb-oracle
+      - build-duckdb-file-oracle
+      - local-duckdb-oracle
+      - local-duckdb-file-oracle
+    # Read-only PR tokens rely on the one-day expiration instead.
+    if: >-
+      success() && github.actor != 'dependabot[bot]' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Delete consumed oracle archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STANDARD_ID: ${{ needs.build-duckdb-oracle.outputs.archive-id }}
+          FILE_ID: ${{ needs.build-duckdb-file-oracle.outputs.archive-id }}
+        run: |
+          for id in "$STANDARD_ID" "$FILE_ID"; do
+            if ! gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/${id:?}"; then
+              echo "::warning::Could not delete archive $id. It expires after one day."
+            fi
+          done
 
   postgres-minio:
     needs: preflight
@@ -497,6 +567,7 @@ jobs:
       - upstream-direct
       - local-duckdb-oracle
       - local-duckdb-file-oracle
+      - local-oracle-s3
       - postgres-minio
       - quack-live
       - feature-lints

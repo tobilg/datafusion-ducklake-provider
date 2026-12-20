@@ -186,9 +186,9 @@ falls back to exact `cargo test` filters otherwise. Set
 Install nextest locally with `cargo install cargo-nextest --locked` when you
 want CI-equivalent scheduling. CI downloads a checksummed prebuilt nextest
 binary instead of compiling the test runner in every matrix job. Each oracle
-suite has independent standard and S3 archive producers, so its behavior shards
-can start without waiting for the other suite to compile. The shards run from
-those archives without recompiling the suite.
+suite builds one nextest archive for its six standard shards. The S3 shard
+builds and runs directly in a separate job. Both suites run independently.
+
 The behavior-family shards are:
 
 ```sh
